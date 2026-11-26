@@ -50,9 +50,6 @@ jobs:
           if-no-files-found: error
       - name: Mac app
         run: make mac
-      # Unprivileged: a socketpair stands in for the utun and the SOCKS5 server is a fake on loopback.
-      - name: Tunnel engine test
-        run: make engine-test
       - name: Checksums
         run: cd build/out && shasum -a 256 *.ipa *.zip | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -62,6 +59,9 @@ jobs:
             build/out/*.zip
             build/out/SHA256SUMS.txt
           if-no-files-found: error
+      # Unprivileged: a socketpair stands in for the utun and the SOCKS5 server is a fake on loopback.
+      - name: Tunnel engine test
+        run: make engine-test
       - name: Tests
         run: make test
       - name: Mac app tests
