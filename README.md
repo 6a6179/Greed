@@ -1,124 +1,231 @@
-# Greed
+<p align="center">
+  <img src="docs/images/icon.png" alt="Greed app icon" width="110">
+</p>
 
-Greed is a proxy server that runs on an iPhone, plus a Mac menu bar app that forwards the Mac's traffic to it over USB. Every connection the Mac makes is re-opened by the phone over its own cellular data, which is the idea: traffic the phone originates is the phone's, not tethered traffic.
+<h1 align="center">Greed</h1>
 
-Two parts:
+<p align="center">
+  <a href="https://github.com/6a6179/Greed/actions/workflows/build.yml"><img src="https://github.com/6a6179/Greed/actions/workflows/build.yml/badge.svg" alt="build workflow status"></a>
+</p>
 
-- **iOS app** (`App/iOS`): a SOCKS4/4a/5 and HTTP proxy on port 41080 (SOCKS5 CONNECT, HTTP CONNECT, plain HTTP, and a small JSON control API under `/greed/v1/`), with keepalive layers so iOS keeps it running in the background.
-- **Mac app** (`App/macOS`): a menu bar app that listens on `127.0.0.1:47080` and relays to the phone through `usbmuxd`, or, as a fallback when the cable is out or attached but not answering (a locked phone may pass nothing over USB), over a token-authenticated LAN leg (the phone refuses it until you turn LAN access on in Details > Security > LAN access). It has four modes:
-  - **Off.**
-  - **Direct (SOCKS proxy):** only the listener. No admin rights, no system changes. Point a browser or `ALL_PROXY=socks5h://127.0.0.1:47080` at it.
-  - **System proxy:** sets the HTTP, HTTPS and SOCKS proxy of the network services that are enabled when you turn it on. A service that appears later (a USB Ethernet adapter, a new Wi-Fi service) is not covered and goes out direct.
-  - **Full tunnel:** a utun interface, routes and a fake primary service, run by the bundled `greed-tun` engine (built from the pinned `hev-socks5-tunnel` submodule).
+Your Mac's traffic, re-originated by your iPhone over its own cellular data. No Personal Hotspot needed.
 
-  The last two need a **root helper**. Installing it (from the app's helper window, or by hand with `sudo sh scripts/install-helper.sh /path/to/Greed.app/Contents/Helpers "$(id -u)"`, see T11 in [docs/DEVICE-TESTS.md](docs/DEVICE-TESTS.md)) puts `greedd` in `/Library/PrivilegedHelperTools`, a LaunchDaemon plist in `/Library/LaunchDaemons`, a config in `/Library/Application Support/Greed`, and writes its socket and log under `/var/run` and `/var/log`. The helper restores your network settings when the app goes away, but **deleting Greed.app does not remove it: the root daemon stays behind** until you uninstall it from the app, or run `sudo sh scripts/uninstall-helper.sh`.
+Greed is two apps: a proxy that runs on the iPhone, and a menu bar app on the Mac that forwards traffic to it over USB (or Wi-Fi as a fallback). The phone opens every connection itself.
 
-  The LAN leg is not encrypted and the Mac does not verify the phone on it; use it only on a network you trust.
+<p align="center">
+  <img src="docs/images/phone-off.png" alt="iPhone app showing Off and a green Start button" width="220">
+  <img src="docs/images/phone-on.png" alt="iPhone app showing On, a red Stop button and a traffic rate line" width="220">
+  <img src="docs/images/phone-details.png" alt="iPhone Details sheet with port, cellular, uptime, traffic, sessions and links to Security, Lab and Diagnostics" width="220">
+</p>
+<p align="center"><sub>The iPhone app, captured in the iOS Simulator. On a real phone, Cellular reads OK instead of Skipped, and Keep-alive shows a state such as OK instead of Off.</sub></p>
 
-All real code lives in the Swift package `Packages/GreedKit`; the two apps are thin shells. `greedctl` (in the package) is a command line tool for tests and probes.
+<p align="center">
+  <img src="docs/images/mac-menu.png" alt="Mac menu bar popover: On, LAN, a switch, a bypass warning, Direct, System and Tunnel mode buttons with Tunnel selected, and a rate line" width="280">
+</p>
+<p align="center"><sub>The Mac menu bar popover on a real Mac, with Tunnel selected. This capture is on the LAN link, with the Mac on the phone's hotspot. The orange line means traffic skipped Greed on that hotspot, which counts as tethering.</sub></p>
 
-## Status
+```mermaid
+flowchart LR
+  A[Mac apps] --> B["Mac app<br/>127.0.0.1:47080"]
+  B -->|"USB, or LAN fallback"| C["iPhone app<br/>port 41080"]
+  C -->|cellular| D[Internet]
+```
 
-Early. The pieces build and are unit-tested on a Mac. What has **not** been verified yet:
+## Use it at your own risk
 
-- Anything privileged. The helper, the tunnel and the system-proxy code have only run against recording fakes and in `greedd --dry-run`; none of it has run as root against a real network configuration.
-- CI. The workflow file has never run on GitHub.
-- Most things on a real iPhone. One short session checked the USB link and the download speed ([docs/DECISIONS.md](docs/DECISIONS.md)). Background survival, how long iOS keeps the proxy alive and how it behaves on a locked phone are untested.
-- Carrier behaviour. Whether your carrier meters or throttles traffic that reaches it this way is unknown until measured. Check your own plan.
-- Re-signing: that a given signing service keeps `UIBackgroundModes` and the usage strings. `scripts/inspect-signed-ipa.sh` exists to check that.
+It is your device, your carrier's terms and your data plan. Whether a carrier counts this traffic as tethering on your bill is not measured here. Speed was measured: proxied traffic was not held to the hotspot throttle, except plain HTTP that names a desktop browser in its User-Agent. Check your plan.
 
-Using this is on you: your device, your carrier's terms, your data plan. Nothing here is advice about any of them.
+## Get it running
 
-Greed's own code is under the MIT licence, see [LICENSE](LICENSE). The tunnel engine is built from other people's code, which keeps its own licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+You need an iPhone on iOS 18 or newer, an Apple Silicon Mac on macOS 15 or newer, a USB cable, and a way to re-sign an IPA.
 
-## Requirements
+1. **Get the files.** Download the unsigned `.ipa` and the Mac zip from the latest GitHub release. If there is no release yet, take them from a completed run on the Actions page that lists the artifacts (the zip and `SHA256SUMS.txt` are in the `greed-extras` artifact), or [build from source](#build-from-source).
+2. **Turn on Developer Mode** on the phone (Settings, Privacy & Security, Developer Mode). iOS 16 and newer ask for it for most re-signed apps.
+3. **Re-sign the IPA and install it on the phone.** The IPA ships unsigned on purpose. Use your own Apple ID, a developer account or a signing service. To check what the signer did to it, see "Signing, expiry and the inspect script" under [Reference](#reference).
+4. **Unzip the Mac app and open it.** Move `Greed.app` to `/Applications`. macOS blocks the first launch of a downloaded copy. Run this, or allow it in System Settings, Privacy & Security:
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Greed.app
+   ```
+5. **Start the phone side.** Open Greed and tap **Start**. Allow notifications and location (While Using the App) when asked. It should read **On**. If it does not, check that Cellular Data is on for Greed and Low Power Mode is off.
+6. **Plug the phone into the Mac.** Unlock it and tap Trust if asked.
+7. **Turn Greed on in the Mac menu bar.** The popover reads Off until you flip the switch. Flipping it selects **Direct** mode: a local SOCKS proxy and no change to the Mac. The port is usually 47080, or up to 47095 if that one is busy. The Mode row in Diagnostics (`···` menu) shows the real one.
+8. **Use it.** In the `···` menu, "Copy proxy env" puts proxy variables, with the real port, on the clipboard. The globe button opens Chrome through Greed, if Chrome is installed. Or point any client at `socks5h://127.0.0.1:<port>`. The `h` makes the client send host names to the proxy, so they resolve on the phone.
 
-macOS with Xcode 26.5 selected, [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46.0 or newer (`brew install xcodegen`). The Swift package has no third-party dependencies. The Mac tunnel engine does: `Vendor/hev-socks5-tunnel` is a git submodule with nested submodules of its own, so clone with `git clone --recurse-submodules` (or run `git submodule update --init --recursive` in an existing clone). Without it `make mac` and `make engine-test` stop with that instruction. `xcbeautify` is used for prettier output if it happens to be installed.
+If the popover shows a problem, it names the fix in a few words, such as "Unlock it" or "Open it on the iPhone, tap Start."
 
-## Build
+That is the whole basic setup. System proxy and Full tunnel need the root helper, covered further down. It has been tested on one real iPhone and Mac only; see [What is tested](#what-is-tested).
+
+## Modes
+
+| Mode | What it does | Needs the helper |
+| --- | --- | --- |
+| Direct | Listens on `127.0.0.1:47080`. Changes nothing on the Mac. | No |
+| System | Sets the HTTP, HTTPS and SOCKS proxy on the network services that are enabled when you switch it on. A service that appears later goes out direct. | Yes |
+| Tunnel | Raises a `utun` interface with routes, so apps need no proxy setting. | Yes |
+
+The popover buttons read Direct, System and Tunnel. The app calls the last two System proxy and Full tunnel in Diagnostics and notices.
+
+The phone speaks SOCKS5, SOCKS4/4a, HTTP CONNECT and plain HTTP on port 41080. UDP, including QUIC, is not carried. Apps fall back to TCP. Each UDP flow costs one refused connection on the phone, so a busy Tunnel session shows many refusals. That is normal.
+
+With the **kill switch** on (the default), System and Tunnel modes are meant to stop traffic while the phone is unavailable instead of letting it out the normal network. Leak behaviour is not tested. Turn it off and Greed switches the mode off once the phone has been unavailable for 20 seconds.
+
+## The root helper
+
+System and Tunnel modes need a small root helper. Open `···`, then **Helper…** (**Update helper…** when it is out of date). Pick one of the actions the window offers (Install, Update, Uninstall, or Repair for a half-removed helper), then press the button below it. It asks for your password.
+
+<p align="center">
+  <img src="docs/images/mac-helper.png" alt="Greed Helper window showing Update available, Update and Uninstall choices, an explanation and the list of installed files" width="460">
+</p>
+
+The window lists every file before it installs anything. "Show every step (no changes)" runs a dry run. Only your account can talk to the helper. It sets proxy and tunnel settings and nothing else, and it is designed to put your network back if the app quits or crashes. On real hardware three restores have been seen: a clean System proxy restore, a requested tunnel take-down, and the old helper restoring when it was replaced during an update. The `kill -9` cases were not run, and if the helper itself dies, settings stay on (see below).
+
+**Deleting Greed.app does not remove the helper.** Pick Uninstall in the Helper window, or run `sudo sh scripts/uninstall-helper.sh` (the script is also in the app's Resources folder).
+
+<details>
+<summary>Files the helper leaves on the Mac</summary>
+
+| Path | What |
+| --- | --- |
+| `/Library/PrivilegedHelperTools/app.greed.greedd` | the root helper |
+| `/Library/PrivilegedHelperTools/app.greed.greed-tun` | the tunnel engine |
+| `/Library/LaunchDaemons/app.greed.helper.plist` | the launchd job |
+| `/Library/Application Support/Greed/` | `helper.plist`, `journal.plist`, `last-restore.json` |
+| `/var/run/app.greed.helper.sock` | the socket, owned by your user |
+| `/var/log/app.greed.helper.log` | the log |
+
+`sudo sh scripts/uninstall-helper.sh` removes all of it. It restores the network first. If the restore fails it refuses to delete anything unless you add `--force`. If the restore only leaves services you changed yourself, it warns and carries on, so check System Settings, Network, Proxies afterwards.
+
+</details>
+
+## If your network is broken
+
+If Greed's System proxy or tunnel stays on after a crash, try these in order. The order itself has not been tested on real hardware.
+
+Run the scripts from a clone, or from `/Applications/Greed.app/Contents/Resources/`, which holds `greed-restore.sh`, `uninstall-helper.sh` and `install-helper.sh`. `greedctl` needs a clone.
 
 ```sh
-make gen      # generate Greed.xcodeproj from project.yml (not committed)
-make test     # swift test for Packages/GreedKit (macOS)
-make ios-test # the iOS-only phone tests (PhoneController, keepalive layers) in the simulator
-make ipa      # build/out/Greed-<version>-unsigned.ipa, then lint it
-make mac-test # the Mac app's own unit tests (Xcode project)
-make hev      # build the greed-tun tunnel engine from the submodule
-make engine-test # the engine's own tests (builds it first)
-make mac      # build/out/Greed-<version>-macOS-arm64.zip (ad-hoc signed)
-make smoke    # simulator end-to-end check, see below
+# optional, gentlest, no sudo. Needs a build. Refused as busy while the Mac app holds the helper.
+(cd Packages/GreedKit && swift build -c release --product greedctl)
+Packages/GreedKit/.build/release/greedctl helper restore
+
+sh scripts/greed-restore.sh --check     # dry run, no sudo. Looks only at 127.0.0.1:47080; pass another port, e.g. --check 47081
+sudo sh scripts/greed-restore.sh        # switches Greed's proxies off
+sudo sh scripts/greed-restore.sh --all  # every service: turns off web, secure web and SOCKS proxies
+sudo sh scripts/uninstall-helper.sh     # restores, then removes the helper; add --force if the restore keeps failing
+```
+
+`greed-restore.sh` only turns proxies off, cannot bring back your earlier settings, and leaves the exceptions list Greed wrote (System Settings, Network, your service, Details, Proxies).
+
+You can also switch the proxies off by hand in System Settings. A reboot should clear a Full tunnel, but that has not been tested.
+
+## What is tested
+
+Short version: it works on one real iPhone and Mac, but coverage is thin.
+
+| Test on real hardware | Result |
+| --- | --- |
+| USB link | 20 of 20 status requests answered |
+| Plain HTTP, USB | 92 to 97 Mbit/s |
+| HTTPS, USB | about 82 Mbit/s |
+| Hotspot on, USB | 77 Mbit/s plain HTTP, 70 HTTPS, while a direct hotspot download got almost nothing |
+| Full tunnel over the LAN link (Mac on the phone's hotspot), plain `curl` | 44.9 Mbit/s down (10 s average). Upload 4.5 Mbit/s through the tunnel, 5.6 straight into the proxy port |
+
+The one throttle seen: plain HTTP with a desktop Safari User-Agent, 0.56 to 0.57 Mbit/s on two hosts (HTTPS with the same User-Agent: about 82). Runs were single and shortened, with no phone-direct baseline.
+
+- **Checked on real hardware:** the above, plus the helper installing, the LAN fallback over a hotspot, and System proxy going on for 8 network services and being restored.
+- **Not checked:** billing and metering, which keep-alive layer survives a locked phone, overnight runs, the phone on Wi-Fi instead of cellular, System proxy as a full test, the `kill -9` cases and most other root-helper failure cases, and the output of `inspect-signed-ipa.sh` on a real re-signed IPA. One first Full tunnel start failed and the cause was not found.
+- **Burst:** on a newer phone build, 120 connections opened at once were all served once the Mac paced its dials.
+- **Helper scripts:** the recovery commands (`greed-restore.sh`, `uninstall-helper.sh`, `greedctl helper restore`) have not been run on real hardware, and the "Fresh rollback" test is not done. The helper has been installed once and updated once, in place, with the tunnel up. Read the dry run first.
+
+Procedure: [docs/DEVICE-TESTS.md](docs/DEVICE-TESTS.md). Results: [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Reference
+
+<details>
+<summary>Signing, expiry and the inspect script</summary>
+
+A re-signed app stops launching when its provisioning profile or signing certificate expires, whichever is first. From a clone, `scripts/inspect-signed-ipa.sh <re-signed.ipa> <unsigned.ipa>` prints both dates and says which comes first. The second argument is the unsigned IPA you downloaded, and may be left out after `make ipa`. It exits 1 and prints a problem line if the signature is missing, the signer is not in the profile, extra code was added, or the profile or certificate has expired or ends within 7 days, or the background modes (`audio`, `location`) or usage strings were lost. Greed does not depend on the bundle identifier, so a signer may rewrite it.
+
+The phone warns from 14 days out (info) and 3 days out (warning), and says "Signature expired. Re-sign, reinstall." after that. The Mac shows "Phone signature ends in N days. Re-sign." in the menu from 3 days out, and in Diagnostics from 14. When the phone does not answer after the remembered date, the menu says the signature ended and to reinstall.
+
+If the profile lists several certificates, the app cannot tell which one signed it and uses the earliest one that was still valid at launch. The script reads the real signer. Re-sign before the date: a dead app cannot warn anyone.
+
+If a signer strips a background mode, the phone shows a warning such as "Background mode missing. Re-sign the app." and that keep-alive layer is unavailable.
+
+</details>
+
+<details>
+<summary>How the Mac picks USB or LAN</summary>
+
+USB wins whenever a device is selected. The LAN is used only when USB is absent or silent (a locked phone, for example), LAN fallback is on in the `···` menu (the default), and the phone has been paired over USB at least once. On the phone, tap the ellipsis button (top right), then Security, and set LAN access to Token or Open. Token is the sane choice. Open lets anyone on the network use your data and turns itself off after one hour.
+
+The LAN leg authenticates with a token but does not encrypt traffic, and the Mac does not verify the phone. Use it only on a network you trust. Wi-Fi client isolation on a router can make the phone unreachable. Rotating the token on the phone needs a new pairing over USB.
+
+</details>
+
+<details>
+<summary>What the phone refuses</summary>
+
+"Block local targets" is on by default. The phone refuses loopback, private ranges, link-local, `localhost`, `*.local` and the tunnel's fake range `198.18.0.0/15`. Turning it off asks for confirmation. The phone also caps total sessions, handshakes in progress and unauthenticated LAN peers. The Mac paces its dials to stay under the last one. If the phone is at a limit, the popover says "iPhone at its connection limit."
+
+</details>
+
+<details>
+<summary>Mac diagnostics window</summary>
+
+Open it from the `···` menu, Diagnostics. It shows the listener, session counts, traffic totals and the current mode. This capture is on the LAN link with Personal Hotspot on.
+
+<p align="center">
+  <img src="docs/images/mac-diagnostics.png" alt="Top of the Greed Diagnostics window showing the forwarder listener on 127.0.0.1:47080, session counts, traffic totals and the mode Full tunnel" width="640">
+</p>
+
+</details>
+
+## Build from source
+
+You need macOS with Xcode 26.5 selected and [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46.0 or newer (`brew install xcodegen`). The tunnel engine is a git submodule with nested submodules, so clone with `--recurse-submodules`, or run `git submodule update --init --recursive`.
+
+```sh
+make ipa          # build/out/Greed-<version>-unsigned.ipa, then lint it
+make mac          # build/out/Greed-<version>-macOS-arm64.zip, ad-hoc signed
+make test         # swift test for Packages/GreedKit
+                  # also: ios-test, mac-test, engine-test, smoke
+make gen          # generate Greed.xcodeproj from project.yml (not committed)
 make clean
 ```
 
-The version is the latest `v*` git tag (`0.0.0` if there is none); the build number is the commit count; the short commit hash is stored in `Info.plist` as `GreedGitSHA`. Override with `GREED_VERSION`, `GREED_BUILD`, `GREED_SHA`.
+The version is the latest `v*` git tag, or `0.0.0` with none. Override it with `GREED_VERSION`, `GREED_BUILD` and `GREED_SHA`. `GREED_MAC_SIGN_IDENTITY="..." make mac` signs the Mac app with your own identity for a stable signature. An ad-hoc signature changes every build, so macOS may re-ask for permissions after an update.
 
-### The IPA
+<details>
+<summary>CI and releases</summary>
 
-`make ipa` runs `xcodebuild` for generic iOS with signing switched off entirely and zips `Payload/Greed.app`. The result has no signature, no entitlements and no provisioning profile: it is meant to be re-signed. `scripts/lint-ipa.sh <file.ipa>` checks that (arm64 only, no `_CodeSignature`, no embedded code, `UIBackgroundModes` with `audio` and `location`, usage strings, and so on) and exits non-zero on any violation. It runs automatically at the end of `make ipa` and works on any IPA.
+The `build` workflow runs on pushes to `main`, pull requests, `v*` tags and manual dispatch. It builds the IPA and uploads it, builds the Mac zip and uploads it with `SHA256SUMS.txt`, then runs the tests, so a failing test still leaves the files on the run page. The IPA is uploaded as a plain `.ipa`. The Mac zip and `SHA256SUMS.txt` go in an artifact named `greed-extras`. Pushing a `v*` tag attaches them to a GitHub release, marked prerelease if the tag contains a hyphen. Separate jobs run the phone tests in the simulator and, outside pull requests, the smoke test, which is allowed to fail. No signing material exists in CI.
 
-**On GitHub:** the `build` workflow runs on every push to `main`, on pull requests and on tags. Open the run and download the `Greed-*-unsigned.ipa` artifact (it is uploaded as a plain `.ipa`, not zipped), plus `greed-extras` with the Mac zip and `SHA256SUMS.txt`. Pushing a `v*` tag also attaches them to a GitHub release. The repository is public, so artifacts and logs are too. No signing material exists in CI.
+</details>
 
-### Re-signing and installing
+<details>
+<summary>Simulator smoke test</summary>
 
-The IPA is unsigned, so it cannot be installed as is. Re-sign it with whatever you use (your own Apple ID or developer account, or a signing service) and install the result. Two things to know:
+`make smoke` builds Debug for an iPhone simulator, starts the app, and fetches a file through the proxy using SOCKS5 (with and without remote name resolution), SOCKS4, SOCKS4a, HTTP CONNECT and plain HTTP, then eight in parallel. It stops if something already listens on port 41080. It saves `build/out/smoke.png`. `GREED_SIM_DEVICE` or `GREED_SIM_UDID` picks the simulator. With neither set, it needs the default simulator named in `scripts/smoke-sim.sh` and fails if there is none. `make ios-test` has a default too; set `IOS_TEST_DESTINATION` to change it.
 
-- The signer will rewrite the bundle identifier. Greed does not depend on it.
-- Some signers strip `UIBackgroundModes` or inject extra libraries. Run `scripts/inspect-signed-ipa.sh <signed.ipa>` before installing: it prints the bundle ID, the embedded profile's expiry and entitlements, and diffs `Info.plist` against the unsigned build, flagging lost background modes or usage strings. The app also checks `UIBackgroundModes` at launch and turns off keepalive layers that were stripped.
-
-A free-account or ad-hoc profile expires (often after 7 days); a paid or service profile lasts longer. The inspect script shows the exact date.
-
-### The Mac app
-
-`make mac` produces an **ad-hoc signed** build (Apple Silicon will not run truly unsigned code). A copy you download from CI or a release is quarantined, so Gatekeeper will refuse it. Unzip, move `Greed.app` where you want it, then either right-click, Open, Open Anyway, or:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Greed.app
-```
-
-An ad-hoc signature changes with every build, so macOS may ask for privacy permissions again after an update. `GREED_MAC_SIGN_IDENTITY="Apple Development: ..." make mac` signs with an identity of yours for a stable one (refused when `CI` is set).
-
-### Simulator smoke test
-
-`make smoke` builds Debug for an iPhone simulator, launches it with `-greed.autostart YES -greed.smoke YES`, waits for the control API on `127.0.0.1:41080`, then fetches a file from a throwaway loopback web server through the proxy as SOCKS5 (with and without remote name resolution), SOCKS4, SOCKS4a, HTTP CONNECT and plain absolute-form HTTP, plus eight in parallel. It saves `build/out/smoke.png`. It needs the real phone app. `GREED_SIM_DEVICE` picks the simulator by name.
-
-## Device tests
-
-What to run on a real phone, and how to read the results: [docs/DEVICE-TESTS.md](docs/DEVICE-TESTS.md).
+</details>
 
 ## Layout
+
+<details>
+<summary>Repository layout</summary>
 
 ```
 project.yml            XcodeGen spec; Info.plist files are generated from it
 Makefile  scripts/     build, lint, inspect, smoke, install and restore, icon generator
-Mac/                   the greed-tun engine wrapper (C), its config template and its test harness
+Mac/                   the greed-tun engine wrapper (C), config template, tests
 Vendor/                hev-socks5-tunnel (git submodule)
 .github/workflows/     CI
-App/iOS  App/macOS     SwiftUI shells and asset catalogs (icons come from scripts/make-icons.swift)
-Packages/GreedKit/     protocol, support, proxy engine, phone kit, Mac link, greedctl, tests
-docs/                  device test procedure, decision table
-LICENSE                MIT, for Greed's own code
-THIRD_PARTY_NOTICES.md licences of the tunnel engine's components
+App/iOS  App/macOS     SwiftUI shells and asset catalogs
+Packages/GreedKit/     protocol, proxy engine, phone kit, Mac link, greedctl, tests
+docs/                  device test procedure, decision table, screenshots
 ```
 
-## When the iPhone app stops launching
+</details>
 
-A re-signed app stops launching when the provisioning profile or the certificate that signed it expires, whichever comes first, and the certificate can run out days before the profile. `scripts/inspect-signed-ipa.sh` reads the signing certificate from the code signature, prints both dates and says which is first. The iPhone app reports the earlier date too, with an info line from 14 days out and a warning from 3 days out, and the Mac shows "Phone signature ends in N days" (in the Diagnostics window from 14 days out, in the menu from 3 days out). Re-sign and reinstall before that date: a dead app cannot warn anyone. The Mac remembers the last date it saw, and when the app stops answering after that date it says the signature has probably run out.
-
-The app itself only has the profile's list of certificates to go by. If the profile lists more than one, the app uses the earliest one that was still valid when it was launched, which can be earlier than the real date; the script prints a note when that is the case. None of this has been checked against a profile from a real signing service yet.
-
-## If your network is broken
-
-If Greed's system proxy or tunnel is left on after a crash, try these in order. The first three are safe to run when there is nothing to fix. The last one removes the helper, so run it only when you want that:
-
-```sh
-Packages/GreedKit/.build/release/greedctl helper restore   # needs: (cd Packages/GreedKit && swift build -c release --product greedctl)
-sh scripts/greed-restore.sh --check                        # lists what it would change, needs no sudo
-sudo sh scripts/greed-restore.sh                           # switches Greed's proxies off with plain networksetup
-sudo sh scripts/uninstall-helper.sh                        # restores, then removes the helper (--force if the restore keeps failing)
-```
-
-`greed-restore.sh` looks for Greed's proxy on port 47080. If the app had to use another port, pass it (`sh scripts/greed-restore.sh --check 47081`), or run `sudo sh scripts/greed-restore.sh --all` to switch off the web, secure web and SOCKS proxies of every service.
-
-Or open System Settings, Network, your service, Details, Proxies, and switch the proxies off by hand.
-
-The full tunnel is built so that its state (the utun interface, its routes and the temporary service keys) only lives as long as the helper process, so a reboot should clear it. That is the design; it has not been tested on a real install yet. System proxy settings are saved preferences and do survive a reboot, which is what the commands above are for.
+Greed's own code is MIT, see [LICENSE](LICENSE). The tunnel engine is built from other people's code under its own licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

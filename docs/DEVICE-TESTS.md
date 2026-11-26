@@ -18,7 +18,7 @@ Do these once, in this order.
 
 **Phone**
 
-- [ ] Developer Mode is on (Settings > Privacy & Security > Developer Mode), needed for any re-signed app on iOS 16 and later.
+- [ ] Developer Mode is on (Settings > Privacy & Security > Developer Mode), which iOS 16 and later ask for with most re-signed apps.
 - [ ] Low Power Mode is off.
 - [ ] Wi-Fi is off (you turn it on for T5 only).
 - [ ] Personal Hotspot is off (you turn it on for T8 only).
