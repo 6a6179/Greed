@@ -29,7 +29,7 @@ Early. The pieces build and are unit-tested on a Mac. What has **not** been veri
 
 Using this is on you: your device, your carrier's terms, your data plan. Nothing here is advice about any of them.
 
-There is no licence file yet because none has been chosen. Until one is added, the default is "all rights reserved".
+Greed's own code is under the MIT licence, see [LICENSE](LICENSE). The tunnel engine is built from other people's code, which keeps its own licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Requirements
 
@@ -96,6 +96,8 @@ Vendor/                hev-socks5-tunnel (git submodule)
 App/iOS  App/macOS     SwiftUI shells and asset catalogs (icons come from scripts/make-icons.swift)
 Packages/GreedKit/     protocol, support, proxy engine, phone kit, Mac link, greedctl, tests
 docs/                  device test procedure, decision table
+LICENSE                MIT, for Greed's own code
+THIRD_PARTY_NOTICES.md licences of the tunnel engine's components
 ```
 
 ## When the iPhone app stops launching
