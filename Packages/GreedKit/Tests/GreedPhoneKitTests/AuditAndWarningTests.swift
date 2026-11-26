@@ -51,6 +51,22 @@ struct AuditAndWarningTests {
         #expect(PhoneWarningBuilder.build(i).isEmpty)
     }
 
+    @Test func aStoredNonCellularEgressWarnsEvenWhileStopped() {
+        var i = WarningInputs()
+        i.audit = intact
+        i.running = false
+        i.lab.egressPolicy = .systemDefault
+        #expect(kinds(i).contains(.egressNotPinned))
+        i.lab = .deviceDefault
+        i.lab.verifyCellularOnReady = false
+        #expect(kinds(i).contains(.egressNotPinned))
+        i.lab = .deviceDefault
+        #expect(!kinds(i).contains(.egressNotPinned))
+        i.lab.egressPolicy = .systemDefault
+        i.isSimulator = true
+        #expect(!kinds(i).contains(.egressNotPinned), "the simulator has no cellular interface to pin to")
+    }
+
     @Test func cellularDeniedIsCalledOutByName() {
         var i = WarningInputs()
         i.audit = intact
@@ -76,7 +92,7 @@ struct AuditAndWarningTests {
         i.running = true
         i.cellular = CellularStatus(status: .unsatisfied, unsatisfiedReason: "cellularDenied", supportsIPv4: false, supportsIPv6: false)
         i.lab.egressPolicy = .systemDefault
-        #expect(kinds(i).isEmpty)
+        #expect(kinds(i) == [.egressNotPinned], "no cellular warning, but the unpinned egress itself is flagged")
         i.lab.egressPolicy = .cellularRequired
         i.isSimulator = true
         #expect(kinds(i).isEmpty)

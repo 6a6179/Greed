@@ -101,14 +101,17 @@ func makeHarness(
     cellular: any CellularPathSource = SilentCellularSource(),
     nat64: any NAT64PrefixSource = FixedNAT64Source(answers: []),
     synthesizer: any AddressSynthesizer = FailingSynthesizer(),
-    labMode: Bool = false
+    labMode: Bool = false,
+    heartbeatClock: any HeartbeatClock = SystemHeartbeatClock(),
+    beforeStart: (@Sendable () -> Void)? = nil
 ) async throws -> Harness {
     FileDescriptorLimit.raise(toward: 20_000)
     let provider = StandaloneControlProvider(labMode: labMode)
     let engine = ProxyEngine(
         dialer: dialer, cellular: cellular, nat64Source: nat64, synthesizer: synthesizer, provider: provider, log: nil,
-        heartbeatClock: SystemHeartbeatClock(), testing: EngineTesting(peerAddress: peer, guardExemptPorts: exempt)
+        heartbeatClock: heartbeatClock, testing: EngineTesting(peerAddress: peer, guardExemptPorts: exempt)
     )
+    beforeStart?()
     try await engine.start(ProxyConfiguration(port: 0, lab: lab, security: security, instanceID: instanceID, token: token, limits: limits))
     var port: UInt16?
     for _ in 0..<500 {

@@ -3,7 +3,7 @@ import GreedProtocol
 public struct PhoneWarning: Sendable, Equatable, Identifiable {
     public enum Kind: String, Sendable, CaseIterable {
         case cellularDenied, noCellular, hotspotActive, backgroundModeStripped, locationDenied, listenerFailed
-        case lowPowerMode, signingExpiring, suspended, engine
+        case lowPowerMode, signingExpiring, suspended, engine, egressNotPinned
     }
 
     public enum Severity: String, Sendable { case info, warning, critical }
@@ -53,6 +53,11 @@ public enum PhoneWarningBuilder {
                 out.append(PhoneWarning(kind: .noCellular, severity: .critical,
                     message: "No cellular connection" + (i.cellular.unsatisfiedReason.map { " (\($0))" } ?? "") + ". Connections will fail."))
             }
+        }
+        // Lab changes are stored, so a test run can leave the phone proxying over Wi-Fi after Lab mode is switched off.
+        if !i.isSimulator, !i.smoke, !(needsCellular && i.lab.verifyCellularOnReady) {
+            out.append(PhoneWarning(kind: .egressNotPinned, severity: .critical,
+                message: "Traffic is not pinned to cellular (Lab setting). It may leave over Wi-Fi or the hotspot. Reset it in the Lab tab."))
         }
         if i.hotspotActive {
             out.append(PhoneWarning(kind: .hotspotActive, severity: .warning,

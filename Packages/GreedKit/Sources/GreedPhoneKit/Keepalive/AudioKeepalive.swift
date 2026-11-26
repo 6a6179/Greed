@@ -39,9 +39,11 @@ public final class AudioKeepalive {
             setState(.unavailable(reason))
             return
         }
+        let variantChanged = variant != self.variant
         self.variant = variant
         guard !wanted else {
-            rearm(reason: "variant changed")
+            // Re-applying an unchanged config (an egress edit, say) must not interrupt playback or inflate rearmCount.
+            if variantChanged || engine == nil { rearm(reason: "variant changed") }
             return
         }
         wanted = true

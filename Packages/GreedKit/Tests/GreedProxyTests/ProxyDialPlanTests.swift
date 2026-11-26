@@ -80,7 +80,8 @@ extension ProxyTests {
         @Test func privateLiteralsAreNeverSynthesisedEvenWithTheGuardOff() async throws {
             let (req, snap) = try await plan(target: .ipv4([10, 0, 0, 1]), lab: lab(.pref64), cellular: Self.cellularV6Only, prefixAnswers: answers(for: [10, 0, 0, 1]), guardOn: false)
             #expect(req?.attempts.map(\.label) == ["direct"])
-            #expect(snap.learnedNAT64Prefixes.isEmpty, "no discovery is even attempted for an internal literal")
+            // The path's prefix is learned eagerly now, but nothing is ever synthesised from an internal literal.
+            #expect(snap.learnedNAT64Prefixes.count <= 1)
         }
 
         @Test func gaiSynthesisUsesTheSystemAnswerFirst() async throws {

@@ -129,7 +129,8 @@ public actor ProxyEngine {
         if limits.sessionCap > affordable { limits.sessionCap = affordable }
         boundPort = nil
         restartDelay = 0.5
-        openLanDeadline = configuration.security.lanAccess == .open ? Self.now() + Self.nanos(limits.openLanLifetime) : nil
+        heartbeat.rebaseline()
+        openLanDeadline = configuration.security.lanAccess == .open ? Self.continuousNow() + Self.nanos(limits.openLanLifetime) : nil
         listenerStatus = ListenerStatus(state: .idle, bindStrategy: configuration.security.bindStrategy, restarts: 0)
 
         cellularSource.start(queue: queue) { [weak self] snapshot in
@@ -172,13 +173,17 @@ public actor ProxyEngine {
         let lanBefore = old.security.lanAccess
         let lanAfter = new.security.lanAccess
         if lanAfter == .open {
-            if lanBefore != .open { openLanDeadline = Self.now() + Self.nanos(limits.openLanLifetime) }
+            if lanBefore != .open { openLanDeadline = Self.continuousNow() + Self.nanos(limits.openLanLifetime) }
         } else {
             openLanDeadline = nil
         }
-        if lanAfter != lanBefore, lanAfter != .open {
-            // Narrowing LAN access must not leave earlier LAN sessions running.
-            for (id, s) in sessions where s.peerClass == .lan { closeSession(id, force: true) }
+        // A session authenticated once is never re-checked, so every change that withdraws access has to cut LAN
+        // sessions here: a rotated credential, a narrower access level, or a bind that no longer admits the LAN.
+        let credentialsChanged = new.token != old.token || new.instanceID != old.instanceID
+        let lanNarrowed = lanAfter != lanBefore && lanAfter != .open
+        let bindNarrowed = new.security.bindStrategy == .loopbackOnly && old.security.bindStrategy != .loopbackOnly
+        if credentialsChanged || lanNarrowed || bindNarrowed {
+            for (id, s) in sessions where s.peerClass != .loopback { closeSession(id, force: true) }
         }
         if new.lab.egressPolicy != old.lab.egressPolicy || new.lab.ipv4LiteralStrategy != old.lab.ipv4LiteralStrategy {
             nat64.invalidate()
@@ -200,6 +205,7 @@ public actor ProxyEngine {
         }
         let now = Self.now()
         let seconds = Double(now) / 1e9
+        let continuousNow = Self.continuousNow()
         let refusedTotal = refused.values.reduce(0, +)
         let cfg = config
         return EngineSnapshot(
@@ -218,7 +224,7 @@ public actor ProxyEngine {
             suspensionCount: heartbeat.suspensionCount,
             deviceSleepCount: heartbeat.deviceSleepCount,
             lastSuspensionGapSeconds: heartbeat.lastSuspensionGapSeconds,
-            openLanSecondsRemaining: openLanDeadline.map { max(0, Double(Int64(bitPattern: $0 &- now)) / 1e9) },
+            openLanSecondsRemaining: openLanDeadline.map { max(0, Double(Int64(bitPattern: $0 &- continuousNow)) / 1e9) },
             learnedNAT64Prefixes: nat64.learnedPrefixes.map { "\($0.prefix)/\($0.length)" }
         )
     }
@@ -264,6 +270,10 @@ public actor ProxyEngine {
 
     nonisolated static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
 
+    /// Keeps counting while the device sleeps. The open-LAN lifetime is wall time, so it cannot use the suspending
+    /// clock that session and idle deadlines use.
+    nonisolated static func continuousNow() -> UInt64 { MonotonicClock.continuousNanoseconds() }
+
     func emit(_ event: EngineEvent) { eventSink.yield(event) }
 
     func count(_ reason: RefusalReason) {
@@ -275,6 +285,11 @@ public actor ProxyEngine {
             || snapshot.status.status != cellular.status.status
         cellular = snapshot
         if pathChanged { nat64.invalidate() }
+        // Learn the carrier's prefix up front: the target guard can only see through prefixes it has learned, and a
+        // name that resolves to a synthesised private address would otherwise pass until some IPv4 literal was proxied.
+        if let index = snapshot.interfaceIndex, !snapshot.status.supportsIPv4 {
+            nat64.prefix(key: snapshot.status.interfaceName ?? "cellular", interfaceIndex: index) { _ in }
+        }
         emit(.cellular(snapshot.status))
     }
 
@@ -304,7 +319,7 @@ public actor ProxyEngine {
             rebuildListener(reason: "device slept")
         }
 
-        if let deadline = openLanDeadline, now >= deadline {
+        if let deadline = openLanDeadline, Self.continuousNow() >= deadline {
             openLanDeadline = nil
             if var cfg = config, cfg.security.lanAccess == .open {
                 cfg.security.lanAccess = .off

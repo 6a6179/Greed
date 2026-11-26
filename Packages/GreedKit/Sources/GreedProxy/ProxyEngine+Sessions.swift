@@ -310,9 +310,23 @@ extension ProxyEngine {
             respond(s, request.clientPrefix + Replies.failure(for: request.proxyProtocol, .policyDenied))
             return
         }
-        guard let config else { return }
         s.phase = .preparing
         s.deadline = Self.now() + Self.nanos(limits.connectTimeout + 1)
+        // A name may resolve to a NAT64-synthesised private address. The post-connect guard can only recognise that
+        // with the carrier's prefix in hand, so a name waits for discovery (cached after the first answer).
+        if case .domain = request.target.host, let index = cellular.interfaceIndex, !cellular.status.supportsIPv4 {
+            let id = s.id
+            nat64.prefix(key: cellular.status.interfaceName ?? "cellular", interfaceIndex: index) { [weak self] _ in
+                guard let engine = self else { return }
+                engine.queue.async { engine.assumeIsolated { $0.planDial(id) } }
+            }
+            return
+        }
+        planDial(s.id)
+    }
+
+    private func planDial(_ id: Int) {
+        guard let s = sessions[id], s.phase == .preparing, let request = s.request, let config else { return }
         let methods = DialPlanner.synthesisMethods(
             for: request.target, strategy: config.lab.ipv4LiteralStrategy, egress: config.lab.egressPolicy,
             supportsIPv4: cellular.status.supportsIPv4

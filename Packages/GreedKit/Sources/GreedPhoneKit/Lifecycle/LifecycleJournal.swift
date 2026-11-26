@@ -36,10 +36,13 @@ public final class LifecycleJournal {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var nextID = 0
     @ObservationIgnored private let capacity = 200
+    /// Smoke runs persist nothing: their marker would make the next normal launch resume serving.
+    @ObservationIgnored private let persistsMarkers: Bool
 
-    public init(log: LogStore?, markers: ExitMarkerStore = ExitMarkerStore()) {
+    public init(log: LogStore?, markers: ExitMarkerStore = ExitMarkerStore(), persistsMarkers: Bool = true) {
         self.log = log
         self.markers = markers
+        self.persistsMarkers = persistsMarkers
     }
 
     /// Reads the previous exit marker, then begins observing. Call once at launch.
@@ -123,7 +126,7 @@ public final class LifecycleJournal {
     // MARK: Internals
 
     private func writeMarker(cleanTermination: Bool = false) {
-        guard started else { return }
+        guard started, persistsMarkers else { return }
         markers.write(ExitMarker(phase: phase == .unknown ? .active : phase, serving: serving, cleanTermination: cleanTermination))
     }
 

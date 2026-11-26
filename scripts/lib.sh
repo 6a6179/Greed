@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the other scripts; the caller has already cd'd to the repo root and set -euo pipefail.
 # Must stay bash 3.2 compatible (macOS /bin/bash).
 

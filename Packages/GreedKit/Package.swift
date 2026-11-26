@@ -16,7 +16,10 @@ let package = Package(
         .library(name: "GreedProxy", targets: ["GreedProxy"]),
         .library(name: "GreedPhoneKit", targets: ["GreedPhoneKit"]),
         .library(name: "GreedLink", targets: ["GreedLink"]),
+        .library(name: "GreedHelperProtocol", targets: ["GreedHelperProtocol"]),
+        .library(name: "GreedMacNet", targets: ["GreedMacNet"]),
         .executable(name: "greedctl", targets: ["greedctl"]),
+        .executable(name: "greedd", targets: ["greedd"]),
     ],
     targets: [
         .target(name: "GreedProtocol", swiftSettings: strict),
@@ -24,16 +27,39 @@ let package = Package(
         .target(name: "GreedSupport", dependencies: ["GreedProtocol", "GreedCShims"], swiftSettings: strict),
         .target(name: "GreedProxy", dependencies: ["GreedProtocol", "GreedSupport"], swiftSettings: strict),
         .target(name: "GreedPhoneKit", dependencies: ["GreedProxy", "GreedProtocol", "GreedSupport"], swiftSettings: strict),
-        .target(name: "GreedLink", dependencies: ["GreedProxy", "GreedProtocol", "GreedSupport"], swiftSettings: strict),
+        .target(name: "GreedLink", dependencies: ["GreedProxy", "GreedProtocol", "GreedSupport", "GreedHelperProtocol", "GreedMacNet"], swiftSettings: strict),
         .target(name: "GreedTestSupport", dependencies: ["GreedProxy"], path: "Tests/GreedTestSupport", swiftSettings: strict),
         .executableTarget(
             name: "greedctl",
-            dependencies: ["GreedLink", "GreedProxy", "GreedProtocol", "GreedSupport", "GreedTestSupport"],
+            dependencies: ["GreedLink", "GreedProxy", "GreedProtocol", "GreedSupport", "GreedTestSupport", "GreedHelperProtocol", "GreedMacNet"],
+            swiftSettings: strict
+        ),
+        .target(name: "GreedHelperProtocol", swiftSettings: strict),
+        .target(name: "GreedMacShims"),
+        .target(
+            name: "GreedMacNet",
+            dependencies: ["GreedHelperProtocol", "GreedMacShims"],
+            swiftSettings: strict,
+            linkerSettings: [.linkedFramework("SystemConfiguration", .when(platforms: [.macOS]))]
+        ),
+        .executableTarget(
+            name: "greedd",
+            dependencies: ["GreedMacNet", "GreedHelperProtocol", "GreedMacShims"],
+            swiftSettings: strict
+        ),
+        .testTarget(name: "GreedHelperProtocolTests", dependencies: ["GreedHelperProtocol"], swiftSettings: strict),
+        .testTarget(
+            name: "GreedMacNetTests",
+            dependencies: ["GreedMacNet", "GreedHelperProtocol", "GreedMacShims", "greedd"],
             swiftSettings: strict
         ),
         .testTarget(name: "GreedProtocolTests", dependencies: ["GreedProtocol", "GreedSupport"], swiftSettings: strict),
         .testTarget(name: "GreedProxyTests", dependencies: ["GreedProxy", "GreedTestSupport"], swiftSettings: strict),
-        .testTarget(name: "GreedLinkTests", dependencies: ["GreedLink", "GreedTestSupport"], swiftSettings: strict),
+        .testTarget(
+            name: "GreedLinkTests",
+            dependencies: ["GreedLink", "GreedTestSupport", "GreedProxy", "GreedHelperProtocol", "GreedMacNet", "greedd"],
+            swiftSettings: strict
+        ),
         .testTarget(
             name: "GreedPhoneKitTests",
             dependencies: ["GreedPhoneKit", "GreedProxy", "GreedProtocol", "GreedSupport", "GreedTestSupport"],

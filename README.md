@@ -29,7 +29,8 @@ macOS with Xcode 26.5 selected, [XcodeGen](https://github.com/yonaskolb/XcodeGen
 
 ```sh
 make gen      # generate Greed.xcodeproj from project.yml (not committed)
-make test     # swift test for Packages/GreedKit
+make test     # swift test for Packages/GreedKit (macOS)
+make ios-test # the iOS-only phone tests (PhoneController, keepalive layers) in the simulator
 make ipa      # build/out/Greed-<version>-unsigned.ipa, then lint it
 make mac      # build/out/Greed-<version>-macOS-arm64.zip (ad-hoc signed)
 make smoke    # simulator end-to-end check, see below

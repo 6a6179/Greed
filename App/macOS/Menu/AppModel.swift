@@ -1,12 +1,16 @@
 import AppKit
 import Foundation
+import GreedHelperProtocol
 import GreedLink
 import GreedProtocol
 import Observation
 import OSLog
 
-/// Everything the menu and the Diagnostics window show. The link logic lives in `LinkSupervisor`; this class only
-/// decides when it runs and turns its snapshots into UI state.
+/// Everything the menu and the Diagnostics window show. The link logic lives in `LinkSupervisor` and the helper
+/// conversation in `HelperClient`; this class decides when each runs and turns their output into UI state.
+///
+/// Mode changes run one at a time through `enqueue`, so a quick second click waits for the first to finish instead of
+/// racing it.
 @MainActor @Observable
 final class AppModel {
     struct ProbeRecord: Identifiable, Equatable {
@@ -24,10 +28,12 @@ final class AppModel {
         case unavailable(String)
     }
 
-    private static let preferredUDIDKey = "greed.preferredUDID"
+    static let preferredUDIDKey = "greed.preferredUDID"
+    static let killSwitchKey = "greed.killSwitch"
+    static let lanFallbackKey = "greed.lanFallback"
     private static let historyLimit = 200
 
-    private(set) var isOn = false
+    // The link.
     private(set) var snapshot: LinkSnapshot?
     private(set) var startError: String?
     private(set) var history: [ProbeRecord] = []
@@ -36,20 +42,66 @@ final class AppModel {
     private(set) var chromeError: String?
     private(set) var preferredUDID: String?
 
-    var presentation: Presentation { .make(isOn: isOn, startError: startError, snapshot: snapshot) }
+    // Modes and the helper.
+    private(set) var mode = Mode.off
+    private(set) var switchingTo: Mode?
+    var helperSetup: HelperSetup
+    var helperCompatible = true
+    private(set) var helperVersion: String?
+    private(set) var helperState: HelperState?
+    var macFacts = MacFacts.unknown
+    private(set) var transientNotices: [Notice] = []
+    private(set) var dismissedNotices: Set<String> = []
+    var killSwitch: Bool {
+        didSet { UserDefaults.standard.set(killSwitch, forKey: Self.killSwitchKey) }
+    }
+    var lanFallback: Bool {
+        didSet {
+            UserDefaults.standard.set(lanFallback, forKey: Self.lanFallbackKey)
+            if oldValue != lanFallback { restartForwardingForNewSettings() }
+        }
+    }
+
+    // The helper window.
+    var helperPlan: HelperPlan?
+    var helperPlanProblem: String?
+    var helperDryRun: String?
+    var helperOperation = HelperOperation.idle
+
+    enum HelperOperation: Equatable {
+        case idle
+        case running(String)
+        case finished(String)
+        case failed(String)
+    }
+
+    let endpoint: HelperEndpoint
+    let bundleHasHelperFiles: Bool
+
+    var isOn: Bool { mode != .off }
+
+    var presentation: Presentation {
+        .make(Presentation.Input(mode: mode, switchingTo: switchingTo, startError: startError, snapshot: snapshot, helperState: helperState))
+    }
+
     var boundPort: UInt16? { snapshot?.forwarder.port }
 
-    @ObservationIgnored private var session: Session?
-    @ObservationIgnored private var previousStop: Task<Void, Never>?
+    @ObservationIgnored var session: Session?
+    @ObservationIgnored var client: HelperClient?
+    @ObservationIgnored var clientEvents: Task<Void, Never>?
+    @ObservationIgnored private var chain: Task<Void, Never>?
+    @ObservationIgnored private var activations = ActivationGate()
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var nextRecordID = 0
     @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
-    @ObservationIgnored private var signalSources: [DispatchSourceSignal] = []
-    @ObservationIgnored private var lastDumpedSignature = ""
-    @ObservationIgnored private let dumpsState = UserDefaults.standard.bool(forKey: "greed.dumpState")
-    @ObservationIgnored private let logger = Logger(subsystem: "app.greed.mac", category: "state")
+    @ObservationIgnored var signalSources: [DispatchSourceSignal] = []
+    @ObservationIgnored var lastDumpedSignature = ""
+    @ObservationIgnored let dumpsState = UserDefaults.standard.bool(forKey: "greed.dumpState")
+    @ObservationIgnored let logger = Logger(subsystem: "app.greed.mac", category: "state")
+    @ObservationIgnored private var phoneUnavailableSince: Date?
+    @ObservationIgnored private var factsTick = 0
 
-    private final class Session {
+    final class Session {
         let supervisor: LinkSupervisor
         var runner: Task<Void, Never>?
         var ticker: Task<Void, Never>?
@@ -57,29 +109,146 @@ final class AppModel {
     }
 
     init() {
-        preferredUDID = UserDefaults.standard.string(forKey: Self.preferredUDIDKey)
+        let defaults = UserDefaults.standard
+        preferredUDID = defaults.string(forKey: Self.preferredUDIDKey)
+        killSwitch = defaults.object(forKey: Self.killSwitchKey) as? Bool ?? true
+        lanFallback = defaults.object(forKey: Self.lanFallbackKey) as? Bool ?? true
+        let resolved = HelperEndpoint.resolve(environment: ProcessInfo.processInfo.environment)
+        endpoint = resolved
+        if case .development(let path) = resolved {
+            helperSetup = .devOverride(path: path)
+        } else {
+            helperSetup = HelperSetup(HelperInstallation.detect())
+        }
+        bundleHasHelperFiles = HelperPlan.bundleHasFiles(bundle: Bundle.main.bundleURL)
     }
 
-    /// Called once at launch. `-greed.autostart YES` turns Greed on without a click, for scripted runs.
+    /// Called once at launch. `-greed.autostart YES` turns Greed on without a click, for scripted runs; `-greed.mode`
+    /// (direct, proxy or tunnel) picks the mode it starts in.
     func bootstrap() {
         installSignalHandlers()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in await self?.session?.supervisor.noteWake() }
+            Task { @MainActor in
+                await self?.session?.supervisor.noteWake()
+                self?.redetectHelper()
+                await self?.refreshFacts()
+            }
         }
-        if UserDefaults.standard.bool(forKey: "greed.autostart") { turnOn() }
+        Task { await refreshFacts() }
+        Task { await reportBootRecovery() }
+        if UserDefaults.standard.bool(forKey: "greed.autostart") {
+            select(UserDefaults.standard.string(forKey: "greed.mode").flatMap(Mode.init(argument:)) ?? .direct)
+        }
         dumpIfChanged()
     }
 
-    // MARK: On and off
+    /// Called whenever the menu opens: what is installed and what is on the network can change while it is closed.
+    func menuOpened() {
+        redetectHelper()
+        Task { await refreshFacts() }
+    }
 
-    func turnOn() {
+    // MARK: Choosing a mode
+
+    func availability(of target: Mode) -> Availability {
+        ModeRules.availability(of: target, context())
+    }
+
+    func context() -> ModeContext {
+        ModeContext(
+            helper: helperSetup, helperCompatible: helperCompatible, bundleHasHelperFiles: bundleHasHelperFiles, mac: macFacts,
+            phone: isOn ? ModeRules.readiness(of: snapshot) : .unknown
+        )
+    }
+
+    /// The one entry point for every mode change, from the menu, the toggle and scripted runs.
+    func select(_ target: Mode) {
+        switch target {
+        case .off, .direct:
+            // Whatever is still waiting for the phone is abandoned now, not after it finishes: the request behind it in
+            // the queue would otherwise wait out the 15 s verdict, then run after the tunnel had been raised.
+            abandonPendingActivation()
+            enqueue { await (target == .off ? self.shutdown() : self.goDirect()) }
+        case .systemProxy, .fullTunnel:
+            let ticket = activations.begin()
+            enqueue { await self.activate(target, generation: ticket) }
+        }
+    }
+
+    /// Abandoning makes an activation that has not reached the helper yet stop at its next check.
+    private func abandonPendingActivation() { activations.abandon() }
+
+    private func isStale(_ ticket: Int) -> Bool { Task.isCancelled || !activations.isCurrent(ticket) }
+
+    func turnOn() { select(.direct) }
+    func turnOff() { select(.off) }
+
+    private func enqueue(_ body: @escaping @MainActor () async -> Void) {
+        let previous = chain
+        chain = Task {
+            await previous?.value
+            await body()
+        }
+    }
+
+    /// Closes the listener and waits until it is closed. Quit calls this before exiting.
+    func shutdown() async {
+        // The network goes back first, while the listener still exists: a proxy setting pointing at a closed port is worse
+        // than one pointing at an open one.
+        await disconnectHelper()
+        guard let current = session else {
+            mode = .off
+            return
+        }
+        session = nil
+        mode = .off
+        switchingTo = nil
+        snapshot = nil
+        egress = .idle
+        phoneUnavailableSince = nil
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+        current.runner?.cancel()
+        current.ticker?.cancel()
+        await current.runner?.value
+        await current.supervisor.stop()
+        dumpIfChanged()
+    }
+
+    func quit() {
+        chain?.cancel()
+        let pending = chain
+        Task {
+            await pending?.value
+            await shutdown()
+            NSApplication.shared.terminate(nil)
+        }
+    }
+
+    private func goDirect() async {
+        if mode == .off {
+            startForwarding()
+        } else if mode.needsHelper {
+            await disconnectHelper()
+            mode = .direct
+        }
+        dumpIfChanged()
+    }
+
+    // MARK: Forwarding
+
+    private func startForwarding() {
         guard session == nil else { return }
-        let supervisor = LinkSupervisor(configuration: LinkConfiguration(preferredUDID: preferredUDID))
+        var lan = LanOptions()
+        lan.enabled = lanFallback
+        lan.monitorBypass = true
+        if let directory = Self.pairingDirectory { lan.store = PairingStore(directory: directory) }
+        let supervisor = LinkSupervisor(configuration: LinkConfiguration(preferredUDID: preferredUDID, lan: lan))
         let current = Session(supervisor: supervisor)
         session = current
-        isOn = true
+        mode = .direct
         startError = nil
         snapshot = nil
         egress = .idle
@@ -87,10 +256,7 @@ final class AppModel {
         activity = ProcessInfo.processInfo.beginActivity(
             options: .userInitiatedAllowingIdleSystemSleep, reason: "Forwarding traffic to the iPhone"
         )
-        let earlierStop = previousStop
         current.runner = Task {
-            // A listener that is still closing would make the new one skip to the next port.
-            await earlierStop?.value
             do {
                 try await supervisor.start()
             } catch {
@@ -109,33 +275,26 @@ final class AppModel {
         dumpIfChanged()
     }
 
-    func turnOff() {
-        previousStop = Task { await shutdown() }
+    /// `GREED_PAIRING_DIR` keeps a scripted run from writing a stand-in phone's pairing into the real Application Support.
+    private static var pairingDirectory: URL? {
+        guard let path = ProcessInfo.processInfo.environment["GREED_PAIRING_DIR"], path.hasPrefix("/"), !path.contains("..") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
     }
 
-    /// Closes the listener and waits until it is closed. Quit calls this before exiting.
-    func shutdown() async {
-        guard let current = session else {
-            await previousStop?.value
-            return
-        }
-        session = nil
-        isOn = false
-        snapshot = nil
-        egress = .idle
-        if let activity { ProcessInfo.processInfo.endActivity(activity) }
-        activity = nil
-        current.runner?.cancel()
-        current.ticker?.cancel()
-        await current.runner?.value
-        await current.supervisor.stop()
-        dumpIfChanged()
-    }
-
-    func quit() {
-        Task {
-            await shutdown()
-            NSApplication.shared.terminate(nil)
+    /// LAN settings are fixed when the supervisor is built, so a change restarts it. A privileged mode stays up through
+    /// the restart only because the helper sees the same listener come back; to be safe it is taken down first.
+    private func restartForwardingForNewSettings() {
+        guard isOn else { return }
+        let was = mode
+        enqueue {
+            await self.shutdown()
+            self.startForwarding()
+            if was.needsHelper {
+                self.post(Notice(
+                    id: "settings-restart", severity: .info, title: "Greed restarted its link",
+                    body: "Changing LAN fallback restarts the link, so \(was.title) was switched off. Turn it on again.", actions: [.dismiss]
+                ))
+            }
         }
     }
 
@@ -147,7 +306,8 @@ final class AppModel {
             startError = "\(error)"
         }
         session = nil
-        isOn = false
+        mode = .off
+        switchingTo = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         current.ticker?.cancel()
@@ -164,7 +324,39 @@ final class AppModel {
             nextRecordID += 1
             if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
         }
+        watchKillSwitch(next)
+        factsTick += 1
+        if factsTick % 30 == 0 { Task { await refreshFacts() } }
         dumpIfChanged()
+    }
+
+    /// With the kill switch on (the default) nothing happens here: the forwarder resets clients and the settings stay.
+    /// With it off, a phone that stays unavailable gets the Mac its normal network back.
+    private func watchKillSwitch(_ snapshot: LinkSnapshot) {
+        guard mode.needsHelper, switchingTo == nil else {
+            phoneUnavailableSince = nil
+            return
+        }
+        if case .notServing = ModeRules.readiness(of: snapshot) {
+            let since = phoneUnavailableSince ?? Date()
+            phoneUnavailableSince = since
+            if KillSwitchPolicy.shouldDisconnect(killSwitchOn: killSwitch, phoneUnavailableSince: since, now: Date()) {
+                phoneUnavailableSince = nil
+                let was = mode
+                enqueue {
+                    guard self.mode == was else { return }
+                    await self.disconnectHelper()
+                    self.mode = .direct
+                    self.post(Notice(
+                        id: "kill-switch-off", severity: .warning, title: "\(was.title) switched off",
+                        body: "The iPhone was unavailable for \(Int(KillSwitchPolicy.graceSeconds)) seconds and the kill switch is off, so Greed gave the Mac its normal network back. Traffic now bypasses the iPhone.",
+                        actions: [.dismiss, .retry(was)]
+                    ))
+                }
+            }
+        } else {
+            phoneUnavailableSince = nil
+        }
     }
 
     func selectDevice(udid: String?) {
@@ -175,6 +367,203 @@ final class AppModel {
 
     func probeNow() {
         Task { await session?.supervisor.probeNow() }
+    }
+
+    // MARK: Switching on a helper mode
+
+    private func activate(_ target: Mode, generation: Int) async {
+        if isStale(generation) { return }
+        clearTransient(ids: ["mode-failed", "conflict", "verify-failed", "no-primary", "port-not-owned", "busy", "unauthorized", "unavailable", "kill-switch-off", "connection-lost", "restored"])
+        await refreshFacts()
+        if let blocked = refuse(target) { post(blocked); return }
+
+        if mode == .off { startForwarding() }
+        switchingTo = target
+        dumpIfChanged()
+        defer {
+            switchingTo = nil
+            dumpIfChanged()
+        }
+
+        // A system-wide mode on top of a phone that cannot carry traffic would cut the Mac off at once.
+        await waitForPhoneVerdict(generation: generation)
+        if isStale(generation) { return }
+        if let blocked = refuse(target) { post(blocked); return }
+        guard let port = snapshot?.forwarder.port else {
+            post(Notice(id: "mode-failed", severity: .error, title: "\(target.title) did not start", body: "The local proxy is not listening yet.", actions: [.retry(target), .dismiss]))
+            return
+        }
+
+        let connected: HelperClient
+        do {
+            connected = try await connectHelper()
+        } catch {
+            if isStale(generation) { return }
+            post(NoticeFactory.failed(error as? HelperClientError ?? .disconnected("\(error)"), mode: target))
+            return
+        }
+        // Off or Direct was asked while the helper was being reached: nothing has changed on the Mac yet, so just leave.
+        if isStale(generation) {
+            if mode.needsHelper == false { endHelperSession(connected) }
+            return
+        }
+
+        do {
+            if mode.needsHelper, mode != target { _ = try await connected.restore() }
+            let result: HelperResult
+            switch target {
+            case .systemProxy: result = try await connected.enableProxy(socksPort: port, extraBypass: [])
+            default: result = try await connected.tunnelUp(socksPort: port)
+            }
+            helperState = result.state
+            mode = target
+            Task { await refreshFacts() }
+        } catch {
+            let failure = error as? HelperClientError ?? .disconnected("\(error)")
+            post(NoticeFactory.failed(failure, mode: target))
+            if mode.needsHelper { mode = .direct }
+            endHelperSession(connected)
+        }
+    }
+
+    private func refuse(_ target: Mode) -> Notice? {
+        guard case .unavailable(let reason, let action) = availability(of: target) else { return nil }
+        var actions: [NoticeAction] = []
+        switch action {
+        case .installHelper?, .repairHelper?: actions.append(.installHelper)
+        case .updateHelper?: actions.append(.updateHelper)
+        case .switchTo(let other)?: actions.append(.switchTo(other))
+        case nil: break
+        }
+        actions.append(.dismiss)
+        return Notice(id: "unavailable", severity: .warning, title: "\(target.title) is not available", body: reason, actions: actions)
+    }
+
+    private func waitForPhoneVerdict(generation: Int) async {
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline, !isStale(generation) {
+            if session == nil { return }
+            if ModeRules.readiness(of: snapshot) != .unknown { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    private func connectHelper() async throws -> HelperClient {
+        if let client { return client }
+        let fresh = HelperClient(socketPath: endpoint.socketPath)
+        client = fresh
+        startEvents(of: fresh)
+        do {
+            let hello = try await fresh.connect()
+            helperVersion = hello.helperVersion
+            helperCompatible = hello.compatible
+            helperState = hello.state
+            guard hello.compatible else {
+                endHelperSession(fresh)
+                throw HelperClientError.versionMismatch(helper: hello.helperVersion, client: HelperProtocolInfo.version)
+            }
+            return fresh
+        } catch {
+            endHelperSession(fresh)
+            throw error
+        }
+    }
+
+    /// Puts the Mac's network back and hangs up. Always safe: restore is idempotent and EOF restores anyway.
+    func disconnectHelper() async {
+        guard let current = client else { return }
+        _ = try? await current.restore()
+        endHelperSession(current)
+        if mode.needsHelper { mode = .direct }
+    }
+
+    func endHelperSession(_ current: HelperClient) {
+        guard client === current else {
+            current.close()
+            return
+        }
+        clientEvents?.cancel()
+        clientEvents = nil
+        current.close()
+        client = nil
+        helperState = nil
+    }
+
+    private func startEvents(of current: HelperClient) {
+        clientEvents?.cancel()
+        clientEvents = Task { [weak self] in
+            for await event in current.events {
+                guard let self, self.client === current else { return }
+                self.handle(event, from: current)
+            }
+        }
+    }
+
+    private func handle(_ event: HelperClientEvent, from current: HelperClient) {
+        switch event {
+        case .state(let state):
+            helperState = state
+        case .modeEndedByHelper(let record):
+            let was = mode
+            endHelperSession(current)
+            if was.needsHelper { mode = .direct }
+            post(NoticeFactory.restoredByHelper(record, mode: was))
+        case .helperError(let body):
+            post(NoticeFactory.failed(body, mode: mode))
+        case .connectionLost(let reason):
+            let was = mode
+            endHelperSession(current)
+            if was.needsHelper { mode = .direct }
+            let path = endpoint.socketPath
+            Task {
+                let record = await HelperClient.lastRestore(socketPath: path)
+                post(NoticeFactory.connectionLost(reason, record: record, mode: was))
+            }
+        }
+        dumpIfChanged()
+    }
+
+    // MARK: Notices
+
+    var notices: [Notice] {
+        var list: [Notice] = []
+        switch endpoint {
+        case .development(let path): list.append(NoticeFactory.devHelper(path: path))
+        case .rejected(let path, let why):
+            list.append(Notice(id: "dev-helper-rejected", severity: .info, title: "\(HelperEndpoint.variable) ignored", body: "\(path): \(why).", actions: [.dismiss]))
+        case .installed: break
+        }
+        list.append(contentsOf: transientNotices)
+        if mode.needsHelper {
+            if let n = NoticeFactory.liveConflict(helperState?.conflicts ?? []) { list.append(n) }
+            if mode == .fullTunnel, let n = NoticeFactory.liveVerification(helperState?.verification) { list.append(n) }
+        }
+        let liveForwarder = snapshot.flatMap { $0.forwarder.phase == .listening ? $0.forwarder.port.map(Int.init) : nil }
+        if mode != .systemProxy, switchingTo != .systemProxy,
+           let n = NoticeFactory.staleProxy(
+               macFacts.staleProxies, helperUsable: helperSetup.isUsable && helperCompatible, command: staleRestoreCommand,
+               liveForwarderPort: liveForwarder, helperBusy: client != nil) {
+            list.append(n)
+        }
+        if let n = NoticeFactory.helperProblem(helperSetup) { list.append(n) }
+        return list.filter { !dismissedNotices.contains($0.id) }
+    }
+
+    func post(_ notice: Notice) {
+        dismissedNotices.remove(notice.id)
+        transientNotices.removeAll { $0.id == notice.id }
+        transientNotices.append(notice)
+        dumpIfChanged()
+    }
+
+    func clearTransient(ids: [String]) {
+        transientNotices.removeAll { ids.contains($0.id) }
+    }
+
+    func dismiss(_ notice: Notice) {
+        transientNotices.removeAll { $0.id == notice.id }
+        dismissedNotices.insert(notice.id)
+        dumpIfChanged()
     }
 
     // MARK: Phone self-test
@@ -235,8 +624,12 @@ final class AppModel {
 
     func copyProxyEnvironment() {
         guard let port = boundPort else { return }
+        copyToPasteboard(ProxyEnvironment.text(port: port))
+    }
+
+    func copyToPasteboard(_ text: String) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(ProxyEnvironment.text(port: port), forType: .string)
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func openChrome() {
@@ -247,77 +640,29 @@ final class AppModel {
         }
     }
 
-    // MARK: State dump (verification aid)
-
-    /// `-greed.dumpState YES` prints one JSON line per change to stdout; SIGUSR1 prints the current state on demand.
-    private func installSignalHandlers() {
-        func watch(_ number: Int32, _ action: @escaping @MainActor (AppModel) -> Void) {
-            signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { [weak self] in
-                Task { @MainActor in if let self { action(self) } }
-            }
-            source.resume()
-            signalSources.append(source)
+    /// Removes the stored LAN pairing, so the next USB connection pairs again.
+    func forgetPairing() {
+        let store = Self.pairingDirectory.map { PairingStore(directory: $0) } ?? PairingStore()
+        do {
+            try store.remove()
+            post(Notice(id: "pairing", severity: .info, title: "Pairing forgotten", body: "The next time the iPhone is attached over USB, Greed pairs again.", actions: [.dismiss]))
+        } catch {
+            post(Notice(id: "pairing", severity: .error, title: "Could not forget the pairing", body: "\(error)", actions: [.dismiss]))
         }
-        // A graceful stop closes the listener before the process goes; the kernel would do it anyway, but this logs it.
-        watch(SIGTERM) { $0.quit() }
-        watch(SIGINT) { $0.quit() }
-        watch(SIGUSR1) { $0.printState() }
     }
 
-    func stateDictionary() -> [String: Any] {
-        let p = presentation
-        var out: [String: Any] = [
-            "on": isOn, "glyph": p.glyph.rawValue, "headline": p.headline, "warnings": p.warnings,
-            "probes": history.count,
-        ]
-        if let fix = p.fix { out["fix"] = fix }
-        if let startError { out["startError"] = startError }
-        if let s = snapshot {
-            out["phoneState"] = s.state.rawValue
-            out["usbmuxReachable"] = s.usbmuxReachable
-            out["devices"] = s.devices.count
-            out["needsDeviceChoice"] = s.needsDeviceChoice
-            out["isSimulator"] = s.isSimulator
-            if let udid = s.selectedUDID { out["selected"] = Format.shortUDID(udid) }
-            let f = s.forwarder
-            var forwarder: [String: Any] = [
-                "phase": f.phase.rawValue, "fastReject": f.fastReject, "active": f.activeSessions,
-                "total": f.totalSessions, "rejected": f.rejectedSessions, "dialFailures": f.dialFailures,
-                "bytesUp": f.bytesUp, "bytesDown": f.bytesDown,
-            ]
-            if let port = f.port { forwarder["port"] = port }
-            out["forwarder"] = forwarder
+    /// Runs a notice's button.
+    func perform(_ action: NoticeAction, on notice: Notice) {
+        switch action {
+        case .dismiss: dismiss(notice)
+        case .restoreStaleProxy: restoreStaleProxy()
+        case .copy(_, let text): copyToPasteboard(text)
+        case .switchTo(let target), .retry(let target):
+            dismiss(notice)
+            select(target)
+        case .installHelper: prepareHelperPlan(.install)
+        case .updateHelper: prepareHelperPlan(.update)
+        case .openHelperWindow: prepareHelperPlan(helperSetup == .notInstalled ? .install : .uninstall)
         }
-        return out
-    }
-
-    private func stateLine(includingCounters: Bool) -> String {
-        var dict = stateDictionary()
-        if !includingCounters, var f = dict["forwarder"] as? [String: Any] {
-            for key in ["bytesUp", "bytesDown", "total", "active", "rejected", "dialFailures"] { f[key] = nil }
-            dict["forwarder"] = f
-            dict["probes"] = nil
-        }
-        let data = (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])) ?? Data()
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    private func dumpIfChanged() {
-        let signature = stateLine(includingCounters: false)
-        guard signature != lastDumpedSignature else { return }
-        lastDumpedSignature = signature
-        logger.info("\(signature, privacy: .public)")
-        if dumpsState { printState() }
-    }
-
-    func printState() {
-        FileHandle.standardOutput.write(Data((stateLine(includingCounters: true) + "\n").utf8))
-    }
-
-    func reportJSON() -> String {
-        let data = (try? JSONSerialization.data(withJSONObject: stateDictionary(), options: [.prettyPrinted, .sortedKeys])) ?? Data()
-        return String(decoding: data, as: UTF8.self)
     }
 }

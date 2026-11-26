@@ -49,6 +49,8 @@ struct DiagnosticsView: View {
                     row("Dial failures", "\(s.forwarder.dialFailures)")
                     row("Up", "\(Format.bytes(s.forwarder.bytesUp)), \(Format.rate(s.forwarder.upBytesPerSecond))")
                     row("Down", "\(Format.bytes(s.forwarder.bytesDown)), \(Format.rate(s.forwarder.downBytesPerSecond))")
+                    lanRows(s)
+                    helperRows
                     if let phone = s.phone { phoneRows(phone) }
                 }
                 .font(.callout)
@@ -58,6 +60,37 @@ struct DiagnosticsView: View {
                 Text("Turn Greed on to see counters.").foregroundStyle(.secondary).padding(4)
             }
         }
+    }
+
+    @ViewBuilder
+    private func lanRows(_ s: LinkSnapshot) -> some View {
+        section("Link and LAN")
+        row("Carrying traffic", s.link.rawValue)
+        row("LAN fallback", s.lan.enabled ? "on" : "off")
+        row("Paired", s.lan.paired ? "yes (instance \(s.lan.pairedInstanceID.map { String($0.prefix(8)) } ?? "?"))" : "no")
+        row("Phone LAN access", s.lan.phoneLanAccess?.rawValue ?? "unknown")
+        row("LAN candidates", s.lan.candidates.isEmpty ? "none" : s.lan.candidates.joined(separator: ", "))
+        if let active = s.lan.activeCandidate { row("Active LAN address", active) }
+        if let error = s.lan.lastError { row("LAN note", error) }
+        row("Hotspot interfaces", s.lan.hotspotInterfaces.isEmpty ? "none seen" : s.lan.hotspotInterfaces.joined(separator: ", "))
+        row("Bypassed Greed", "\(Format.bytes(s.lan.bypassedBytes)) in the last \(s.lan.bypassWindowMinutes) min")
+    }
+
+    @ViewBuilder
+    private var helperRows: some View {
+        section("Mode and helper")
+        row("Mode", model.mode.title)
+        row("Helper", model.helperSetup.summary)
+        row("Connected", model.client != nil ? "yes" : "no")
+        if let state = model.helperState {
+            row("Helper mode", state.mode.rawValue)
+            if let interface = state.tunnelInterface { row("Tunnel interface", interface) }
+            if let port = state.socksPort { row("Points at port", String(port)) }
+            row("Journal", state.journal.present ? "present, \(state.journal.serviceCount) service(s)" : "none")
+            if let v = state.verification { row("Tunnel checks", v.ok ? "all passed" : NoticeFactory.verificationText(v)) }
+            if let record = state.lastRestore { row("Last restore", "\(record.at): \(NoticeFactory.reasonText(record.reason))") }
+        }
+        row("Kill switch", model.killSwitch ? "on" : "off")
     }
 
     @ViewBuilder

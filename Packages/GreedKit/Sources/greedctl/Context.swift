@@ -27,7 +27,14 @@ struct Context {
         UsbmuxClient(socketPath: args.value("socket") ?? UsbmuxClient.defaultSocketPath())
     }
 
-    var phonePort: UInt16 { (try? args.port("phone-port")) ?? Wire.phoneProxyPort }
+    /// Throws a usage error (exit 2) for a bad value instead of quietly probing the default port.
+    var phonePort: UInt16 {
+        get throws {
+            guard let port = try args.port("phone-port") else { return Wire.phoneProxyPort }
+            guard port != 0 else { throw Arguments.UsageError(description: "--phone-port must be 1 to 65535") }
+            return port
+        }
+    }
 
     /// The attached USB device to talk to: the one named by `--udid`, else the only one.
     func resolveDevice() async throws -> UsbmuxDevice {
@@ -61,7 +68,7 @@ struct Context {
             return .tcp(host: host, port: port)
         }
         let device = try await resolveDevice()
-        return .usbmux(client: usbmux, deviceID: device.deviceID, port: phonePort)
+        return .usbmux(client: usbmux, deviceID: device.deviceID, port: try phonePort)
     }
 
     func phoneClient(deadline: Double = 10) async throws -> PhoneClient {

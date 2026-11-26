@@ -17,11 +17,14 @@ public struct LinkConfiguration: Sendable {
     public var idleInterval: Double
     public var silenceDeadline: Double
     public var probeDeadline: Double
+    /// LAN fallback and leak visibility. Off by default, so the USB behaviour is unchanged until the app asks.
+    public var lan: LanOptions
 
     public init(
         usbmux: UsbmuxClient = UsbmuxClient(), phonePort: UInt16 = Wire.phoneProxyPort,
         forwarderPort: UInt16 = Wire.macForwarderPort, preferredUDID: String? = nil, healthyInterval: Double = 5,
-        unhealthyBackoff: [Double] = [0.5, 1, 2], idleInterval: Double = 10, silenceDeadline: Double = 2, probeDeadline: Double = 5
+        unhealthyBackoff: [Double] = [0.5, 1, 2], idleInterval: Double = 10, silenceDeadline: Double = 2, probeDeadline: Double = 5,
+        lan: LanOptions = LanOptions()
     ) {
         self.usbmux = usbmux
         self.phonePort = phonePort
@@ -32,6 +35,7 @@ public struct LinkConfiguration: Sendable {
         self.idleInterval = idleInterval
         self.silenceDeadline = silenceDeadline
         self.probeDeadline = probeDeadline
+        self.lan = lan
     }
 }
 
@@ -49,6 +53,9 @@ public struct LinkSnapshot: Sendable, Equatable, Codable {
     public var selectedUDID: String?
     /// More than one device is attached and none is chosen.
     public var needsDeviceChoice: Bool
+    /// A remembered choice names a phone that is not attached while another is. It is never swapped in silently, so
+    /// the UI has to say why nothing is selected.
+    public var chosenDeviceMissing = false
     public var state: PhoneState
     public var detail: String?
     /// The phone's last good status. Cleared once the phone stops answering.
@@ -56,6 +63,11 @@ public struct LinkSnapshot: Sendable, Equatable, Codable {
     public var forwarder: LinkForwarder.Snapshot
     public var lastProbeAt: Date?
     public var lastProbeMilliseconds: Double?
+    /// Which link carries traffic now: USB when a device is attached, else the LAN when paired and answering.
+    public var link = LinkKind.none
+    public var lan = LanStatus.disabled
+    /// Hotspot and bypass warnings, computed from the phone's last status and the interface counters.
+    public var warnings: [LinkWarning] = []
 
     public var isSimulator: Bool { phone?.isSimulator ?? false }
 }
@@ -66,9 +78,11 @@ public struct LinkSnapshot: Sendable, Equatable, Codable {
 /// awaited from any actor.
 public actor LinkSupervisor {
     private let configuration: LinkConfiguration
-    private let forwarder: LinkForwarder
+    nonisolated let forwarder: LinkForwarder
     /// Read by the forwarder's dial closure on another thread, so it lives outside the actor.
     private let dialTarget = DialTarget()
+    private let lanState: LanState?
+    private var linkKind = LinkKind.none
 
     private var devices: [Int: UsbmuxDevice] = [:]
     private var preferredUDID: String?
@@ -87,20 +101,25 @@ public actor LinkSupervisor {
     public init(configuration: LinkConfiguration = LinkConfiguration()) {
         self.configuration = configuration
         preferredUDID = configuration.preferredUDID
+        lanState = configuration.lan.isActive ? LanState(options: configuration.lan) : nil
         let target = dialTarget
         let client = configuration.usbmux
         let port = configuration.phonePort
-        forwarder = LinkForwarder(dialer: PhoneDialer(label: "usbmux selected device") { queue in
-            guard let id = target.value else { throw UsbmuxError.badDevice }
-            return try await client.connect(deviceID: id, port: port, queue: queue)
+        forwarder = LinkForwarder(dialer: PhoneDialer(label: "selected link") { queue in
+            switch target.value {
+            case .none: throw UsbmuxError.badDevice
+            case .usb(let id): return try await client.connect(deviceID: id, port: port, queue: queue)
+            case .lan(let dialer): return try await dialer.dial(queue)
+            }
         })
     }
 
     /// Starts the forwarder and the background work. Returns the forwarder's bound port.
     @discardableResult
     public func start() async throws -> UInt16 {
+        // A second call must not reach the forwarder, which would refuse to bind again.
+        if started { return forwarder.snapshot().port ?? configuration.forwarderPort }
         let bound = try await forwarder.start(preferredPort: configuration.forwarderPort)
-        guard !started else { return bound }
         started = true
         let client = configuration.usbmux
         eventsTask = Task { [self] in
@@ -118,6 +137,15 @@ public actor LinkSupervisor {
         probeTask = nil
         started = false
         forwarder.stop()
+        // Stale device lists and health would otherwise be shown after a restart until the first event arrives.
+        devices = [:]
+        settled = false
+        usbmuxReachable = false
+        tracker = HealthTracker()
+        lastProbeAt = nil
+        lastProbeMilliseconds = nil
+        linkKind = .none
+        dialTarget.value = .none
         for continuation in subscribers.values { continuation.finish() }
         subscribers.removeAll()
     }
@@ -139,14 +167,23 @@ public actor LinkSupervisor {
     public func current() -> LinkSnapshot {
         let selection = selectedDevice()
         let choice = selection == nil && devices.count > 1
+        let missing = preferredUDID != nil && selection == nil && !devices.isEmpty
+        let lanStatus = lanState?.status() ?? .disabled
         return LinkSnapshot(
             usbmuxReachable: usbmuxReachable,
             devices: devices.values.sorted { $0.deviceID < $1.deviceID }.map {
                 LinkDevice(deviceID: $0.deviceID, udid: $0.serialNumber, productID: $0.productID)
             },
-            selectedUDID: selection?.serialNumber, needsDeviceChoice: choice, state: tracker.state,
-            detail: choice ? "several devices are attached; choose one" : tracker.detail, phone: tracker.status,
-            forwarder: forwarder.snapshot(), lastProbeAt: lastProbeAt, lastProbeMilliseconds: lastProbeMilliseconds
+            selectedUDID: selection?.serialNumber, needsDeviceChoice: choice, chosenDeviceMissing: missing, state: tracker.state,
+            detail: missing ? "the iPhone you chose is not attached; pick Automatic or another device"
+                : choice ? "several devices are attached; choose one" : tracker.detail,
+            phone: tracker.status,
+            forwarder: forwarder.snapshot(), lastProbeAt: lastProbeAt, lastProbeMilliseconds: lastProbeMilliseconds,
+            link: linkKind, lan: lanStatus,
+            warnings: LinkWarnings.compute(
+                phone: tracker.status, link: linkKind, lanEnabled: configuration.lan.enabled, bypassedBytes: lanStatus.bypassedBytes,
+                bypassWindowMinutes: lanStatus.bypassWindowMinutes
+            )
         )
     }
 
@@ -168,6 +205,12 @@ public actor LinkSupervisor {
     private func selectedDevice() -> UsbmuxDevice? {
         if let preferredUDID { return devices.values.first { $0.serialNumber == preferredUDID } }
         return devices.count == 1 ? devices.values.first : nil
+    }
+
+    private func usbAvailability() -> UsbAvailability {
+        if let device = selectedDevice() { return .selected(deviceID: device.deviceID) }
+        if preferredUDID == nil, devices.count > 1 { return .needsChoice }
+        return .absent
     }
 
     private func handle(_ event: UsbmuxEvent) {
@@ -204,10 +247,12 @@ public actor LinkSupervisor {
         // The first verdict waits for the first usbmux event, so a device that is already attached is not reported as missing.
         await wakeup.wait(timeout: 2)
         while !Task.isCancelled {
+            await rebindForwarderIfFailed()
             let device = selectedDevice()
-            dialTarget.value = device?.deviceID
             var outcome = ProbeOutcome.noDevice
             if let device {
+                dialTarget.value = .usb(device.deviceID)
+                linkKind = .usb
                 let probe = PhoneProbe(
                     dialer: .usbmux(client: configuration.usbmux, deviceID: device.deviceID, port: configuration.phonePort),
                     silenceDeadline: configuration.silenceDeadline, deadline: configuration.probeDeadline
@@ -219,15 +264,24 @@ public actor LinkSupervisor {
                 lastProbeAt = Date()
                 // The device may have changed while the probe ran; its answer then says nothing about the new one.
                 if selectedDevice()?.deviceID != device.deviceID { continue }
+            } else if let lanState, configuration.lan.enabled, usbAvailability() == .absent {
+                // Nil means USB came back while the LAN was probed; the loop starts over on the USB path.
+                guard let found = await lanCycle(lanState) else { continue }
+                outcome = found
             } else {
+                dialTarget.value = .none
+                linkKind = .none
                 lastProbeMilliseconds = nil
             }
             tracker.record(outcome)
             forwarder.setFastReject(!tracker.state.phoneIsServing)
+            lanState?.notePhone(tracker.status)
+            if let device, case .status(let status) = outcome, let lanState { await refreshPairing(lanState, device: device, status: status) }
+            await sampleLeak()
             publish()
 
             let delay: Double
-            if device == nil {
+            if case .noDevice = outcome {
                 failures = 0
                 delay = configuration.idleInterval
             } else if outcome.isSuccess {
@@ -243,6 +297,75 @@ public actor LinkSupervisor {
         }
     }
 
+    /// USB is absent: look for the paired phone on the LAN. Returns what the probe loop records.
+    private func lanCycle(_ lan: LanState) async -> ProbeOutcome? {
+        lan.loadPairing()
+        guard let pairing = lan.pairing else {
+            lan.noteNotPaired()
+            dialTarget.value = .none
+            linkKind = .none
+            return .noDevice
+        }
+        let started = ContinuousClock.now
+        let result = await LanCycle.run(LanCycleInput(pairing: pairing, active: lan.active, options: configuration.lan))
+        let elapsed = started.duration(to: .now)
+        lastProbeMilliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+        lastProbeAt = Date()
+        // USB may have come back while the LAN was being probed; USB wins, so this answer is dropped.
+        guard usbAvailability() == .absent else { return nil }
+        lan.noteCycle(result)
+        let choice = LinkSelector.choose(usb: .absent, lanEnabled: true, paired: true, usableCandidate: result.chosen?.candidate)
+        guard choice.kind == .lan, let chosen = result.chosen, case .authenticated(let status) = chosen.outcome else {
+            dialTarget.value = .none
+            linkKind = .none
+            // A link that worked and is now gone counts as a failure with hysteresis, not as "nothing attached".
+            return lan.everActive ? .failed("LAN link lost: \(lan.status().lastError ?? "no candidate answered")") : .noDevice
+        }
+        dialTarget.value = .lan(.lan(
+            candidate: chosen.candidate, pairing: pairing, resolver: configuration.lan.resolver,
+            connectTimeout: configuration.lan.connectTimeout, authDeadline: configuration.lan.authDeadline
+        ))
+        linkKind = .lan
+        return .status(status)
+    }
+
+    /// Over USB, keeps the stored token and the phone's own addresses fresh (the addresses are how the LAN leg and the
+    /// hotspot bypass counter learn which Mac interface faces the phone).
+    private func refreshPairing(_ lan: LanState, device: UsbmuxDevice, status: StatusResponse) async {
+        let now = configuration.lan.clock()
+        guard lan.needsRefresh(now: now, status: status) else { return }
+        lan.noteRefreshAttempt(now: now)
+        let dialer = PhoneDialer.usbmux(client: configuration.usbmux, deviceID: device.deviceID, port: configuration.phonePort)
+        do {
+            if configuration.lan.enabled {
+                lan.noteFetched(try await Pairing.fetchAndStore(over: dialer, into: configuration.lan.store))
+            } else {
+                let survey = try await PhoneClient(dialer: dialer, deadline: 5).survey()
+                lan.noteSurvey(survey.interfaces.flatMap { entry in
+                    entry.addresses.map { PairAddress(interface: entry.name, family: $0.contains(":") ? "ipv6" : "ipv4", address: String($0.split(separator: "/")[0])) }
+                })
+            }
+        } catch {
+            lan.noteError("could not read the pairing over USB: \(error)")
+        }
+    }
+
+    private func sampleLeak() async {
+        guard let lanState else { return }
+        let routers = await configuration.lan.routers.candidates()
+        let snap = forwarder.snapshot()
+        lanState.sampleLeak(routers: routers, link: linkKind, ownPayload: snap.bytesUp &+ snap.bytesDown)
+    }
+
+    /// The forwarder reports a listener that died after it was bound but cannot rebind itself.
+    private func rebindForwarderIfFailed() async {
+        let snap = forwarder.snapshot()
+        guard started, snap.phase == .failed else { return }
+        forwarder.stop()
+        _ = try? await forwarder.start(preferredPort: snap.port ?? configuration.forwarderPort)
+        publish()
+    }
+
     private func publish() {
         guard !subscribers.isEmpty else { return }
         let snapshot = current()
@@ -250,10 +373,16 @@ public actor LinkSupervisor {
     }
 }
 
-final class DialTarget: Sendable {
-    private let storage = Mutex<Int?>(nil)
+enum DialRoute: Sendable {
+    case none
+    case usb(Int)
+    case lan(PhoneDialer)
+}
 
-    var value: Int? {
+final class DialTarget: Sendable {
+    private let storage = Mutex<DialRoute>(.none)
+
+    var value: DialRoute {
         get { storage.withLock { $0 } }
         set { storage.withLock { $0 = newValue } }
     }
@@ -264,6 +393,8 @@ final class Wakeup: Sendable {
     private struct State {
         var pending = false
         var waiter: CheckedContinuation<Void, Never>?
+        /// Identifies the current wait, so a timer that outlives its wait cannot wake a later one.
+        var generation = 0
     }
 
     private let state = Mutex(State())
@@ -280,17 +411,23 @@ final class Wakeup: Sendable {
         waiter?.resume()
     }
 
-    private func expire() {
+    /// Wakes the wait numbered `generation`, if it is still the current one.
+    private func expire(_ generation: Int) {
         state.withLock { s -> CheckedContinuation<Void, Never>? in
+            guard s.generation == generation else { return nil }
             defer { s.waiter = nil }
             return s.waiter
         }?.resume()
     }
 
     func wait(timeout: Double) async {
+        let generation = state.withLock { s -> Int in
+            s.generation += 1
+            return s.generation
+        }
         let timer = Task { [self] in
-            try? await Task.sleep(for: .seconds(timeout))
-            expire()
+            do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+            expire(generation)
         }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -305,7 +442,7 @@ final class Wakeup: Sendable {
                 if immediate { continuation.resume() }
             }
         } onCancel: {
-            expire()
+            expire(generation)
         }
         timer.cancel()
     }

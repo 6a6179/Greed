@@ -106,3 +106,19 @@ struct HeartbeatTests {
         #expect(Duration.milliseconds(1500).totalSeconds == 1.5)
     }
 }
+
+@Suite struct HeartbeatRebaseline {
+    @Test func rebaselineDropsTheIdleTimeButKeepsTheCounters() {
+        let clock = ManualHeartbeatClock()
+        var monitor = HeartbeatMonitor(clock: clock)
+        clock.advance(awake: .seconds(10))
+        if case .processSuspended = monitor.tick() {} else { Issue.record("expected a suspension") }
+        #expect(monitor.suspensionCount == 1)
+
+        clock.advance(awake: .seconds(300))
+        monitor.rebaseline()
+        clock.advance(awake: .seconds(1))
+        if case .normal = monitor.tick() {} else { Issue.record("the idle time before rebaseline must not count") }
+        #expect(monitor.suspensionCount == 1)
+    }
+}

@@ -199,6 +199,72 @@ struct PhoneControllerTests {
         #expect(c.lab == .simulatorDefault)
     }
 
+    @Test func stopSwitchesOpenLanOffAndClearsSampledState() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.start()
+        guard await waitUntil("running", { c.isRunning }) else { return }
+        c.updateSecurity { $0.lanAccess = .open }
+        #expect(c.security.lanAccess == .open)
+        c.stop()
+        #expect(c.security.lanAccess == .off)
+        #expect(c.openLanSecondsRemaining == nil)
+        #expect(!c.hotspotActive)
+        #expect(c.cellular == .unknown)
+        guard await waitUntil("idle", { c.listener.state == .idle }) else { return }
+
+        // A second start must come up closed, even though nothing asked for that in between.
+        c.start()
+        guard await waitUntil("running again", { c.isRunning && c.listener.state == .ready }) else { return }
+        let port = try #require(c.listener.port)
+        let status = await request(port, "GET", "/greed/v1/status")
+        #expect(try GreedJSON.decode(StatusResponse.self, from: status.body).lanAccess == .off)
+        c.stop()
+    }
+
+    @Test func openChosenWhileStoppedDoesNotSurviveStart() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.updateSecurity { $0.lanAccess = .open }
+        c.start()
+        #expect(c.security.lanAccess == .off)
+        guard await waitUntil("running", { c.isRunning }) else { return }
+        c.stop()
+    }
+
+    @Test func smokeRunsWriteNoExitMarkerAndClearAStaleOne() async throws {
+        let rig = try await makeRig(smoke: true)
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let store = ExitMarkerStore(defaults: rig.defaults)
+        store.write(ExitMarker(phase: .active, serving: true, cleanTermination: false))
+        let c = rig.controller
+        c.launchApp()
+        #expect(store.read() == nil, "a marker left by an earlier smoke build is cleared")
+        c.scenePhaseChanged(.active)
+        c.start()
+        guard await waitUntil("running", { c.isRunning }) else { return }
+        c.scenePhaseChanged(.background)
+        #expect(store.read() == nil, "a smoke run must not leave serving:true behind for the next real launch")
+        c.stop()
+    }
+
+    @Test func returningToTheForegroundIsJournalledEvenThroughInactive() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        c.scenePhaseChanged(.active)
+        c.start()
+        guard await waitUntil("running", { c.isRunning }) else { return }
+        c.scenePhaseChanged(.background)
+        c.scenePhaseChanged(.inactive)
+        c.scenePhaseChanged(.active)
+        #expect(c.journal.entries.contains { $0.kind == "resume" })
+        c.stop()
+    }
+
     @Test func journalWritesTheExitMarkerAndClassifiesTheNextLaunch() async throws {
         let rig = try await makeRig(smoke: false, labMode: false)
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }

@@ -123,6 +123,12 @@ public struct HeartbeatMonitor: Sendable {
 
     public var lastSuspensionGapSeconds: Double? { lastSuspensionGap?.totalSeconds }
 
+    /// Forgets the time since the last tick. Without this, the first tick after a start measures everything since the
+    /// monitor was built (or since the previous stop) and reports it as a suspension. Counters are kept: they are evidence.
+    public mutating func rebaseline() {
+        last = clock.read()
+    }
+
     public mutating func tick() -> HeartbeatEvent {
         let now = clock.read()
         let continuousDelta = now.continuous - last.continuous

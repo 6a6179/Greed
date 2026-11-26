@@ -27,6 +27,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # The tunnel engine (hev-socks5-tunnel and its four nested submodules) is built from source by `make mac`.
+          submodules: recursive
           persist-credentials: false
       - name: Toolchain
         run: |
@@ -35,10 +37,15 @@ jobs:
           scripts/ci-install-xcodegen.sh
       - name: Tests
         run: make test
+      - name: Mac app tests
+        run: make mac-test
       - name: Unsigned IPA
         run: make ipa
       - name: Mac app
         run: make mac
+      # Unprivileged: a socketpair stands in for the utun and the SOCKS5 server is a fake on loopback.
+      - name: Tunnel engine test
+        run: make engine-test
       - name: Checksums
         run: cd build/out && shasum -a 256 *.ipa *.zip | tee SHA256SUMS.txt
       - name: Locate IPA
@@ -57,6 +64,16 @@ jobs:
             build/out/*.zip
             build/out/SHA256SUMS.txt
           if-no-files-found: error
+
+  ios-tests:
+    name: Phone tests in the simulator
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make ios-test
 
   smoke:
     name: Simulator smoke test

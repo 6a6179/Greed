@@ -142,7 +142,11 @@ enum BasicCommands {
     }
 
     static func forward(_ ctx: Context) async throws -> Int32 {
-        var configuration = LinkConfiguration(usbmux: ctx.usbmux, phonePort: ctx.phonePort, preferredUDID: ctx.args.value("udid"))
+        var configuration = LinkConfiguration(usbmux: ctx.usbmux, phonePort: try ctx.phonePort, preferredUDID: ctx.args.value("udid"))
+        configuration.lan.enabled = ctx.args.flag("lan")
+        configuration.lan.monitorBypass = ctx.args.flag("monitor-bypass") || configuration.lan.enabled
+        configuration.lan.manualEntries = ctx.args.all("manual")
+        if let dir = ctx.args.value("store-dir") { configuration.lan.store = PairingStore(directory: URL(fileURLWithPath: dir, isDirectory: true)) }
         if let port = try ctx.args.port("port") { configuration.forwarderPort = port }
         if let forwarderPort = try ctx.args.port("forwarder-port") { configuration.forwarderPort = forwarderPort }
         let supervisor = LinkSupervisor(configuration: configuration)
@@ -161,10 +165,20 @@ enum BasicCommands {
             var last: PhoneState?
             var lastDevice: String?
             var lastStats = Date.distantPast
+            var lastLink: LinkKind?
+            var lastWarnings: [LinkWarning] = []
             for await snap in stream {
                 if out.json {
                     print(Output.encode(ForwardLine(time: Date(), snapshot: snap), pretty: false))
                     continue
+                }
+                if snap.link != lastLink {
+                    print("[\(timestamp())] link \(snap.link.rawValue)\(snap.lan.activeCandidate.map { "  \($0)" } ?? "")")
+                    lastLink = snap.link
+                }
+                if snap.warnings != lastWarnings {
+                    for w in snap.warnings where !lastWarnings.contains(w) { print("[\(timestamp())] WARNING \(w.kind.rawValue): \(w.message)") }
+                    lastWarnings = snap.warnings
                 }
                 let device = snap.selectedUDID.map(out.udid) ?? (snap.needsDeviceChoice ? "choose one of \(snap.devices.count)" : "none")
                 if snap.state != last || device != lastDevice {

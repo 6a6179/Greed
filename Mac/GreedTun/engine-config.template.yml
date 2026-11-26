@@ -1,0 +1,20 @@
+tunnel:
+  mtu: 1500
+socks5:
+  address: 127.0.0.1
+  port: @SOCKS_PORT@
+  udp: 'tcp'
+mapdns:
+  address: 198.18.0.2
+  port: 53
+  network: 198.19.0.0
+  netmask: 255.255.0.0
+  cache-size: 16384
+misc:
+  connect-timeout: 10000
+  tcp-read-write-timeout: 300000
+  udp-read-write-timeout: 60000
+  max-session-count: 4096
+  limit-nofile: 16384
+  log-file: stderr
+  log-level: warn

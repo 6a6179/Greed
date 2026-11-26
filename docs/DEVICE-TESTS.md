@@ -345,7 +345,7 @@ Then turn the hotspot off and repeat it once more.
 | **Pass** | The egress interface and address prefix are unchanged by the hotspot, and the speed with the hotspot on is at least half of T3's. |
 | **Egress interface or speed changes** | With the hotspot on, the pinned connection moved to another cellular context. Try the other egress policies (`config --egress cellularInterface`, then `systemDefault`) and repeat. If none holds, the rule becomes "the hotspot must be off", with a warning when it is on. |
 
-Only the USB half of this test is possible in this build. Joining the Mac to the phone's hotspot network and using a LAN listener is not built yet, so skip that part.
+This test covers the hotspot's effect on the cellular pin over USB. Joining the Mac to the phone's hotspot network, the LAN link and the bypass counter are T14.
 
 ## T9. Overnight soak
 
@@ -390,9 +390,252 @@ This is the carrier's verdict on T3, and it is the real test of whether the traf
 | **Hotspot counter rose by about the proxied amount** | The carrier counts this as tethering. Treat it as a T3 failure even if the speed passed. |
 | **Carrier counters lag** | Some carriers update usage only after a day or two. Check again before concluding. |
 
+## Part 2: helper, system proxy, full tunnel, LAN
+
+Nothing in this part has run on a real Mac with the helper installed. The helper, the tunnel engine and the LAN leg were built and tested without root: every privileged step ran only against recording fakes, and a `greedd --dry-run` on a scratch socket. So the expected output below is what the code is written to print, and the failure notes are hypotheses. The first run of T11 to T13 is also the first time the privileged code runs at all, so read what each step changes before you paste it.
+
+Terms: **the helper** is `greedd`, the root LaunchDaemon (label `app.greed.helper`). **greed-tun** is the tunnel engine it starts. The helper restores your network by itself when the app or `greedctl` that asked for a mode goes away, which is what the `kill -9` rows below check. Every `greedctl` verb here takes `--helper-socket PATH` (or env `GREED_HELPER_SOCKET`) to talk to a dry-run helper instead of the installed one.
+
+Run T11 to T13 with the phone on USB, the app serving, and `"$GC" status` healthy. Before anything else, take a baseline of the Mac's network state. It is read only and it is what `verify-clean` compares against:
+
+```bash
+"$GC" verify-clean --save ~/greed-baseline.json
+```
+
+Expect `saved the network state ... (mode 600)` and `0 Greed key(s)`. With a VPN or Tailscale running, write down which one; T13 has a row for it.
+
+### T11. Install the helper and check it
+
+Build the app (`make mac`), or unpack the zip it produces, and point `APP` at the resulting `Greed.app`:
+
+```bash
+export APP="/full/path/to/Greed.app"
+```
+
+Installing is the one step that needs your password. Read what it will do first with the dry run, which changes nothing and needs no password:
+
+```bash
+sh scripts/install-helper.sh --dry-run "$APP/Contents/Helpers" "$(id -u)"
+```
+
+When the printed actions look right, run the real install from Terminal:
+
+```bash
+sudo sh scripts/install-helper.sh "$APP/Contents/Helpers" "$(id -u)"
+```
+
+The in-app "Install helper" does the same but passes the SHA-256 of `greedd` and `greed-tun` that `make mac` compiled into the app, and the script text itself, so root never runs anything from the bundle that the build did not vouch for. From Terminal you can pin them yourself (`--sha256 greedd=<hex> --sha256 greed-tun=<hex>`, both or neither); without pins the script says so and continues.
+
+Before and after the install, record the mode of the shared tools directory. It must not change (it is normally `drwxr-xr-t`):
+
+```bash
+ls -ld /Library/PrivilegedHelperTools
+```
+
+Then, with no sudo:
+
+```bash
+"$GC" helper status
+```
+
+| | |
+|---|---|
+| **Pass** | `installed      yes, version 1.0.0`, `connection     reachable, helper 1.0.0`, `mode           off`, `journal        none`, `conflicts      none`. Exit status 0. |
+| **`NOT REACHABLE: no socket`** | launchd did not create the socket. Check `sudo launchctl print system/app.greed.helper` and `/var/log/app.greed.helper.log`. Whether an ad-hoc signed legacy LaunchDaemon bootstraps without extra approval on macOS 26 is not verified. System Settings > General > Login Items & Extensions may show a prompt to allow it. |
+| **`REFUSED: ... unauthorized`** | The uid you installed for is not the user running `greedctl`. Reinstall with `$(id -u)` as the second argument. |
+| **`installed      partly`** | Some files are missing. `sh scripts/uninstall-helper.sh --dry-run`, then run it without `--dry-run` under sudo to clean up, then install again. |
+
+### T12. System proxy mode
+
+This writes your Network preferences (HTTP, HTTPS and SOCKS proxy on every enabled non-VPN service) through the helper and puts them back. It needs the forwarder to be listening, which `greedctl proxy on` starts itself. Keep this Terminal open; Ctrl-C ends it and restores:
+
+```bash
+"$GC" proxy on --bypass '*.corp.example'
+```
+
+The command stays in the foreground. In a second Terminal:
+
+```bash
+scutil --proxy
+```
+
+```bash
+curl -sS --max-time 20 https://example.com/ -o /dev/null -w '%{http_code}\n'
+```
+
+A `"$GC" helper status` from the second Terminal is expected to say `REFUSED: ... busy`, because the first Terminal holds the helper. That is by design (one client at a time). `scutil --proxy` should show `HTTPProxy : 127.0.0.1`, `HTTPPort : 47080` (or the next free port, which `proxy on` prints), the same for HTTPS and SOCKS, and `ExceptionsList` including `*.corp.example`. `curl` should return 200 and show up in the phone's session count (`"$GC" status`).
+
+Now press Ctrl-C in the first Terminal. It prints `proxy is down: proxy restored on <your services>`. Check:
+
+```bash
+"$GC" verify-clean --check ~/greed-baseline.json
+```
+
+| | |
+|---|---|
+| **Pass** | `CLEAN: proxy, DNS, routes and Greed keys match ...`, exit 0. Every service's proxy settings are what they were. |
+| **`proxy: left alone because you changed them`** | You edited a proxy in System Settings while Greed's were on. Greed does not overwrite your edit; it says so. Expected. |
+| **`system proxy settings changed` after Ctrl-C** | The restore did not put the original back. Run `"$GC" helper restore` and look at its `restore` line. If the proxy is still on, `sudo sh scripts/greed-restore.sh` switches Greed's proxies off with plain `networksetup`. Record `scutil --proxy` before and after. |
+| **`proxy did not start: no-primary-service`** | The Mac has no network service at all (no Wi-Fi, no Ethernet). Expected: the app then offers Full tunnel instead. |
+| **`bad-params: bypass entry`** | A bypass entry was `*`, `*.*`, a `/0` prefix, or anything made only of `*` and `.`. Expected. |
+
+### T13. Full tunnel mode
+
+This creates a `utun` interface, adds routes and a fabricated primary network service with DNS `198.18.0.2`, and starts `greed-tun`. Everything it adds vanishes when it is torn down. Note what else is running first: Tailscale or any VPN on this Mac can win the default route, and the helper refuses to start rather than pretend:
+
+```bash
+"$GC" tunnel up
+```
+
+In a second Terminal, while it runs:
+
+```bash
+curl -sS --max-time 20 https://example.com/ -o /dev/null -w '%{http_code}\n'
+```
+
+```bash
+scutil --dns | head -20
+```
+
+```bash
+netstat -rn -f inet | head -12
+```
+
+```bash
+dscacheutil -q host -a name example.com
+```
+
+| | |
+|---|---|
+| **Pass** | `tunnel is up` with `verification   primary service ours, first resolver ours, public route uses the tunnel`. `curl` returns 200 with no proxy settings anywhere, `scutil --dns` lists `198.18.0.2` first, `netstat` shows `0/1` and `128.0/1` via a `utun`, and `dscacheutil` answers with a `198.19.x.y` address (the tunnel's fake-IP pool; the real name is resolved on the phone). |
+| **`conflict: foreign-default-route ... (Tailscale)`** | Another `utun` owns the default route. The helper refused and changed nothing. Turn that VPN off, or use System proxy mode. Expected on this Mac if Tailscale is running. |
+| **`verification: ... NOT ours` or `does NOT use the tunnel`** | The tunnel came up but the system did not follow it. The helper tore it down. Record the three verification lines and `scutil --dns`. This is the check that the fabricated service really becomes primary, which is the least certain assumption in the design. |
+| **Apps hang with the phone locked** | Expected: the tunnel fails closed while the app is alive (kill switch). Ctrl-C restores. |
+| **UDP, QUIC or a non-mapped DNS resolver fail** | Expected. Only TCP and DNS to `198.18.0.2` are carried. Browsers fall back from QUIC to TCP after a delay. |
+
+Ctrl-C the first Terminal. It prints `tunnel is down: tunnel torn down`. Then:
+
+```bash
+"$GC" verify-clean --check ~/greed-baseline.json
+```
+
+Expect `CLEAN`. If it lists `route added`, `DNS resolver configuration changed` or `Greed dynamic-store key present`, run `"$GC" helper restore` (it sweeps stale Greed keys) and check again; keep the first output.
+
+To run the whole up, down, compare cycle in one command, which is also a fast regression check after any change:
+
+```bash
+"$GC" verify-clean --cycle tunnel --settle 3
+```
+
+```bash
+"$GC" verify-clean --cycle proxy --settle 3
+```
+
+### The `kill -9` matrix (the dead-man switch)
+
+The claim is that however the app or the helper dies, the Mac's network comes back. Run each row, then run `verify-clean --check` and `helper status`. Keep the output of every row.
+
+For rows 1 to 4, start the mode in one Terminal (`"$GC" tunnel up` or `"$GC" proxy on`), and in a second Terminal find the process:
+
+```bash
+pgrep -fl 'greedctl (tunnel|proxy)'
+```
+
+| # | What you do | Expected | What to record if not |
+|---|---|---|---|
+| 1 | Tunnel up. `kill -9 <pid of greedctl>` | Within about a second: tunnel gone. `"$GC" helper status` shows `last restore   client-disconnected ... (the helper did this on its own)  tunnel torn down`. `verify-clean --check` is `CLEAN`. | `netstat -rn`, `scutil --dns`, `sudo tail -50 /var/log/app.greed.helper.log` |
+| 2 | Proxy on. `kill -9 <pid>` | Proxy settings back. `last restore   client-disconnected ... proxy restored on ...`. | `scutil --proxy`; `sudo sh scripts/greed-restore.sh` brings it back by hand |
+| 3 | Tunnel up. `kill -STOP <pid>` and wait 70 seconds, then `kill -CONT <pid>` | The helper restores on its own after 60 seconds without a ping (`last restore   ping-timeout`). The app, once resumed, shows that reason. | How long it took; whether App Nap or sleep was involved |
+| 4 | Tunnel up. Close the lid for 30 seconds, open it | The tunnel stays up across sleep and the link is re-checked on wake. A `curl` to `https://example.com/` works within a few seconds of waking. | How long the first `curl` after wake took, and whether the phone showed a suspension in `"$GC" status` |
+| 5 | Tunnel up. `sudo kill -9 $(pgrep -f app.greed.greedd)` | The engine stops when the helper dies (its stdin closes). The interface, routes and DNS entries go with it. Traffic uses the normal network. launchd restarts the helper at the next connection and sweeps stale state. | `ifconfig -l`, `netstat -rn`, `scutil --dns` |
+| 6 | Proxy on. `sudo kill -9 $(pgrep -f app.greed.greedd)` | Settings stay, because the helper is gone and cannot write. This is the documented fail-closed case: the proxy points at a forwarder that may be gone. Run `"$GC" helper restore` (it starts the helper again, which replays its journal), or `sudo sh scripts/greed-restore.sh`. | Whether the journal replay restored the original settings |
+| 7 | Tunnel up. `sudo kill -TERM $(pgrep -f app.greed.greedd)` | Restores, then exits. | `last restore   sigterm` if it is still alive |
+
+After every row:
+
+```bash
+"$GC" verify-clean --check ~/greed-baseline.json
+```
+
+### T14. LAN and hotspot (Mac side)
+
+This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it, authenticated with a token. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **Authenticated** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
+
+```bash
+"$GC" lan probe --pair
+```
+
+The first time, macOS may ask whether Greed may find devices on your local network. Allow it for the app you are running (Terminal for `greedctl`).
+
+With the phone on Wi-Fi and the Mac on the same Wi-Fi, unplug nothing yet:
+
+```bash
+"$GC" lan probe
+```
+
+| | |
+|---|---|
+| **Pass** | The list of candidates is in this order: default routers the Mac already uses, then addresses the phone listed for itself over USB that share a subnet with a Mac interface, then manual entries. At least one line says `USABLE ... authenticated, instance ...`, and the last line says which the app would use. |
+| **`no challenge: ... LAN access is probably off`** | The phone closed or ignored the connection. Set Security > LAN access to Authenticated on the phone. |
+| **`rejected: ... wrong or rotated token`** | Run `"$GC" lan probe --pair` again over USB. Rotating the token on the phone invalidates the stored one. |
+| **`no candidates`** | The Mac has no interface on the phone's network. Try `--manual 192.168.x.y%en0`. |
+| **Wi-Fi client isolation** | Some routers block device-to-device traffic. Every candidate then shows `unreachable`. This is a network property, not a bug; use the hotspot case below. |
+
+The hotspot case is the one this leg is for. Turn Personal Hotspot on, join the Mac to the phone's network (System Settings > Wi-Fi), and unplug USB. Then:
+
+```bash
+"$GC" lan probe
+```
+
+On a hotspot the phone is the Mac's default router, so candidate 1 should be it, with `(default router)`. No address is built in; if the carrier or iOS changes the hotspot subnet, discovery follows.
+
+| | |
+|---|---|
+| **Pass** | The phone's hotspot router is listed first and is `USABLE`. |
+| **Unusable on the hotspot** | The phone is not listening on the hotspot's bridge interface. The bind strategy (`wildcardNoCellular`) is meant to cover it; record the phone's `get survey` and `get status` output with the hotspot on. |
+
+Then the bypass counter. Join the Mac to the hotspot while USB stays plugged in, which is what Instant Hotspot can do on its own, and run a download that does not use Greed:
+
+```bash
+curl -sS -o /dev/null --max-time 60 https://speed.cloudflare.com/__down?bytes=50000000
+```
+
+The link snapshot carries the warning and the counter: `warnings` and `lan.bypassedBytes`. `greedctl forward` prints it as JSON with `--json` when you ask it to watch for bypass (`--monitor-bypass`; add `--lan` to also use the LAN as a fallback):
+
+```bash
+"$GC" forward --json --monitor-bypass --duration 90
+```
+
+Run the `curl` in another Terminal while that runs.
+
+| | |
+|---|---|
+| **Pass** | `warnings` contains `hotspotActive`, and about 50 MB shows up as `bypassed` (within 15 to 20 percent; the counter measures the interface, not the process). |
+| **Counter stays at 0** | Either the Mac's default router on that interface is not an address the phone lists for itself (the counter only watches interfaces it can tie to the phone), or the numbers are below the 8 KiB per-sample noise floor. Record `lan.hotspotInterfaces` and the phone's `get survey`. |
+| **Counter counts Greed's own traffic** | Only possible on the LAN link, where the subtraction uses a 1.15 overhead factor for headers. Record the ratio of `bypassedBytes` to the megabytes you moved. |
+
+### Fresh rollback
+
+If anything leaves the Mac in a state you do not like, in this order:
+
+```bash
+"$GC" helper restore
+```
+
+```bash
+sudo sh scripts/greed-restore.sh --check
+```
+
+```bash
+sudo sh scripts/uninstall-helper.sh
+```
+
+`uninstall-helper.sh` restores first, then removes the helper's files. `--check` only lists, it changes nothing.
+
+
 ## What to keep
 
-Keep these files together and attach them to any bug report: `selftest-T1.json`, `greed-log-T1.jsonl`, every `soak-*.jsonl`, `survey-hotspot-*.json`, the Terminal output of each probe (add `--json` to any probe to get it machine-readable), and a one-line note for each test saying pass or fail with the carrier, iOS version, signal and the phone's location. A log export from the phone at the end:
+Keep these files together and attach them to any bug report: `greed-baseline.json`, the output of every `kill -9` row, `selftest-T1.json`, `greed-log-T1.jsonl`, every `soak-*.jsonl`, `survey-hotspot-*.json`, the Terminal output of each probe (add `--json` to any probe to get it machine-readable), and a one-line note for each test saying pass or fail with the carrier, iOS version, signal and the phone's location. A log export from the phone at the end:
 
 ```bash
 "$GC" get export > greed-log-final.jsonl

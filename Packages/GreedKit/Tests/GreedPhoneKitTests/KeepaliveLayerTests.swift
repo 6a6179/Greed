@@ -47,8 +47,13 @@ struct KeepaliveLayerTests {
         default:
             Issue.record("unexpected state \(audio.state)")
         }
+        // An unchanged variant (an egress edit over the API, say) must not rebuild the engine or count as a re-arm.
+        let rearms = audio.rearmCount
+        audio.start(variant: .silence, availability: .available)
+        #expect(audio.rearmCount == rearms)
         audio.start(variant: .lowNoise, availability: .available)
         #expect(audio.variant == .lowNoise)
+        #expect(audio.rearmCount == rearms + 1)
         audio.stop()
         #expect(audio.state == .off)
     }

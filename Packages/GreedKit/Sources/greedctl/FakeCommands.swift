@@ -1,9 +1,47 @@
 import Foundation
 import GreedProtocol
+import GreedProxy
+import GreedSupport
 import GreedTestSupport
 
 enum FakeCommands {
+    /// `fake-phone --lan-auth`: the real engine with LAN access `authenticated`, where a client that connects over `::1`
+    /// is rewritten to look like a LAN peer (`fd00::1`) and a client over `127.0.0.1` stays loopback. That is how the LAN
+    /// handshake is exercised on one machine without a wildcard listener, which the firewall here would prompt for.
+    static func fakeLanPhone(_ ctx: Context) async throws -> Int32 {
+        let provider = FakePhoneProvider(labMode: ctx.args.value("lab") != "off", hotspotActive: ctx.args.flag("hotspot"))
+        let rewrite: @Sendable (GreedProtocol.IPAddress?) -> GreedProtocol.IPAddress? = { peer in
+            if case .v6(let a)? = peer, a == IPv6Address.loopback { return IPAddress(string: "fd00::1") }
+            return peer
+        }
+        let engine = ProxyEngine(
+            dialer: NetworkDialer(), cellular: FakeCellularSource(status: .unknown), nat64Source: DNSServiceNAT64Source(),
+            synthesizer: SystemAddressSynthesizer(), provider: provider, log: nil, heartbeatClock: SystemHeartbeatClock(),
+            testing: EngineTesting(peerAddress: rewrite)
+        )
+        let instanceID = "fake-lan-" + String(UInt32.random(in: 0...UInt32.max), radix: 16)
+        let security = SecurityConfig(bindStrategy: .loopbackOnly, lanAccess: .authenticated, targetGuardEnabled: false)
+        try await engine.start(ProxyConfiguration(
+            port: try ctx.args.port("port") ?? Wire.phoneProxyPort, lab: LabConfig.simulatorDefault, security: security, instanceID: instanceID,
+            token: AuthToken.generate(), limits: ProxyLimits()
+        ))
+        var bound: UInt16?
+        for _ in 0..<500 {
+            let snap = await engine.snapshot()
+            if snap.listener.state == .ready, let p = snap.listener.port { bound = p; break }
+            if snap.listener.state == .failed { throw CommandFailure("listener failed: \(snap.listener.lastError ?? "unknown")", code: 2) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let bound else { throw CommandFailure("listener did not become ready", code: 2) }
+        print("fake LAN phone on port \(bound): 127.0.0.1 is trusted (pairing works), ::1 is treated as a LAN peer (challenge required)")
+        print("instance \(instanceID)")
+        await waitForInterrupt(limit: try ctx.args.double("duration"))
+        await engine.stop()
+        return 0
+    }
+
     static func fakePhone(_ ctx: Context) async throws -> Int32 {
+        if ctx.args.flag("lan-auth") { return try await fakeLanPhone(ctx) }
         var options = FakePhone.Options()
         options.port = try ctx.args.port("port") ?? Wire.phoneProxyPort
         options.labMode = ctx.args.value("lab") != "off"

@@ -72,6 +72,9 @@ public final class PhoneController {
     @ObservationIgnored private var engineWarnings: [String] = []
     @ObservationIgnored private var nextSuspensionID = 0
     @ObservationIgnored private var launched = false
+    /// iOS reports background, inactive, active, so the state before `.active` is `.inactive`; this remembers the last
+    /// state that was not.
+    @ObservationIgnored private var lastSettledState: AppState = .unknown
 
     /// A suspension counts as recent for the warning banner this long.
     private static let recentSuspensionWindow: Double = 600
@@ -115,7 +118,9 @@ public final class PhoneController {
         self.engine = engine ?? ProxyEngine(provider: provider, log: log)
         self.collector = DiagnosticsCollector(endpoints: environment.endpoints)
         self.keepalive = KeepaliveCoordinator(audit: environment.audit, smoke: environment.launch.smoke)
-        self.journal = LifecycleJournal(log: log, markers: ExitMarkerStore(defaults: environment.defaults))
+        self.journal = LifecycleJournal(
+            log: log, markers: ExitMarkerStore(defaults: environment.defaults), persistsMarkers: !environment.launch.smoke
+        )
         self.deadMan = DeadManNotifier(enabled: !environment.launch.smoke, log: log)
 
         var hooks = PhoneControlProvider.Hooks()
@@ -143,6 +148,8 @@ public final class PhoneController {
         guard !launched else { return }
         launched = true
         journal.start()
+        // A smoke run writes no marker, but an earlier build did; left alone it would auto-resume the next real launch.
+        if launch.smoke { ExitMarkerStore(defaults: environment.defaults).clear() }
         log.info("app", "launch", fields: [
             "version": environment.appVersion, "sha": environment.gitSHA, "simulator": String(isSimulator),
             "smoke": String(launch.smoke), "previousExit": journal.previousExit.rawValue,
@@ -152,7 +159,8 @@ public final class PhoneController {
     }
 
     public func scenePhaseChanged(_ state: AppState) {
-        let wasBackground = appState == .background
+        let wasBackground = lastSettledState == .background
+        if state != .inactive { lastSettledState = state }
         appState = state
         journal.scenePhaseChanged(state)
         keepalive.foregroundChanged(state == .active)
@@ -173,6 +181,13 @@ public final class PhoneController {
         isStarting = true
         startError = nil
         engineWarnings = []
+        // Open is a one-hour, explicitly confirmed grant. It does not carry over into a later run of the proxy.
+        if security.lanAccess == .open {
+            security.lanAccess = .off
+            if !launch.smoke { settingsStore.saveSecurity(security) }
+            engineWarnings.append("Open LAN access was switched off. Turn it on again while Greed is running if you still want it.")
+            log.info("security", "open LAN access dropped at start")
+        }
         keepalive.start(lab.keepalive, isForeground: appState != .background)
         journal.servingChanged(true)
         let configuration = makeConfiguration()
@@ -202,6 +217,15 @@ public final class PhoneController {
         sessions.active = 0
         upBytesPerSecond = 0
         downBytesPerSecond = 0
+        // Both are sampled only while serving; keeping the last values would show a hotspot or cellular state that is stale.
+        hotspotActive = false
+        cellular = .unknown
+        openLanSecondsRemaining = nil
+        if security.lanAccess == .open {
+            security.lanAccess = .off
+            if !launch.smoke { settingsStore.saveSecurity(security) }
+            log.info("security", "open LAN access switched off at stop")
+        }
         pushStatus()
         refreshWarnings()
     }

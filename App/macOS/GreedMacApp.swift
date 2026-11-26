@@ -22,5 +22,9 @@ struct GreedMacApp: App {
         Window("Greed Diagnostics", id: "diagnostics") {
             DiagnosticsView(model: model)
         }
+
+        Window("Greed Helper", id: "helper") {
+            HelperView(model: model)
+        }
     }
 }

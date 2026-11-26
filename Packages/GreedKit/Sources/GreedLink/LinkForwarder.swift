@@ -47,7 +47,8 @@ public final class LinkForwarder: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "app.greed.link-forwarder")
     private let dialer: Mutex<PhoneDialer>
-    private let maxSessions: Int
+    private let requestedMaxSessions: Int
+    private var maxSessions: Int
 
     // Everything below is touched only on `queue`.
     private var listener: NWListener?
@@ -70,7 +71,15 @@ public final class LinkForwarder: @unchecked Sendable {
 
     public init(dialer: PhoneDialer, maxSessions: Int = 512) {
         self.dialer = Mutex(dialer)
+        self.requestedMaxSessions = maxSessions
         self.maxSessions = maxSessions
+    }
+
+    /// Each relayed session holds two descriptors (the client socket and the usbmux socket); the rest is headroom for
+    /// the listener, logs and the probe. Without this a 256 descriptor limit stalls the forwarder near 115 sessions.
+    static func affordableSessions(requested: Int, descriptorLimit: UInt64) -> Int {
+        let affordable = max(8, Int(min(descriptorLimit, UInt64(Int32.max)) / 2) - 32)
+        return min(requested, affordable)
     }
 
     /// Binds `127.0.0.1:preferredPort`, or the next free port up to `portAttempts` ports on, and returns the bound port.
@@ -79,6 +88,8 @@ public final class LinkForwarder: @unchecked Sendable {
     public func start(preferredPort: UInt16 = Wire.macForwarderPort, portAttempts: Int = 16) async throws -> UInt16 {
         let alreadyStarted = queue.sync { listener != nil }
         if alreadyStarted { throw StartError.alreadyStarted }
+        let descriptors = FileDescriptorLimit.raise(toward: 4096)
+        queue.sync { maxSessions = Self.affordableSessions(requested: requestedMaxSessions, descriptorLimit: descriptors) }
         var lastFailure = "no attempt made"
         let attempts = preferredPort == 0 ? 1 : portAttempts
         for offset in 0..<attempts {
@@ -106,6 +117,8 @@ public final class LinkForwarder: @unchecked Sendable {
             listener.stateUpdateHandler = { [self] state in
                 switch state {
                 case .ready:
+                    // From here on a state change is a failure of a running listener, not of the bind attempt.
+                    listener.stateUpdateHandler = { [self] later in runningListenerChanged(listener, later) }
                     once.resume(returning: listener.port?.rawValue ?? candidate)
                 case .failed(let error):
                     listener.cancel()
@@ -131,6 +144,30 @@ public final class LinkForwarder: @unchecked Sendable {
             startTimer()
         }
         return bound
+    }
+
+    /// Test seam: delivers a state change to the running listener, which cannot be made to fail on demand.
+    func deliverListenerStateForTesting(_ state: NWListener.State) {
+        queue.sync { if let listener { runningListenerChanged(listener, state) } }
+    }
+
+    private func runningListenerChanged(_ changed: NWListener, _ state: NWListener.State) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard listener === changed else { return }
+        switch state {
+        case .ready:
+            phase = .listening
+            lastError = nil
+        case .failed(let error):
+            listenerFailed(changed, "\(error)")
+        case .waiting(let error):
+            // Not cancelled: Network.framework may recover. The supervisor rebinds if it does not.
+            listenerFailed(changed, "waiting: \(error)")
+        case .cancelled:
+            listenerFailed(changed, "listener cancelled by the system")
+        default:
+            break
+        }
     }
 
     private func listenerFailed(_ failed: NWListener, _ message: String) {

@@ -60,7 +60,7 @@ enum Soak {
                 } else {
                     // Resolved every time, so a detach and reattach (a new device ID) shows up as a gap and a recovery.
                     let device = try await ctx.resolveDevice()
-                    dialer = .usbmux(client: ctx.usbmux, deviceID: device.deviceID, port: ctx.phonePort)
+                    dialer = .usbmux(client: ctx.usbmux, deviceID: device.deviceID, port: try ctx.phonePort)
                 }
                 outcome = await PhoneProbe(dialer: dialer, silenceDeadline: 2, deadline: 5).probe()
             } catch {

@@ -17,7 +17,7 @@ struct SecurityView: View {
                     Picker("LAN access", selection: lanBinding) {
                         ForEach(LanAccess.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    if phone.security.lanAccess == .open, let left = phone.openLanSecondsRemaining {
+                    if phone.isRunning, phone.security.lanAccess == .open, let left = phone.openLanSecondsRemaining {
                         LabeledContent("Switches off in", value: Fmt.clock(left)).monospacedDigit()
                     }
                 } header: {

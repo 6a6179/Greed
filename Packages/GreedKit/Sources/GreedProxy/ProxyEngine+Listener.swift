@@ -139,7 +139,10 @@ extension ProxyEngine {
                 let request = "GET \(Wire.controlPathPrefix)ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\(Wire.controlHeaderName): \(Wire.controlHeaderValue)\r\nConnection: close\r\n\r\n"
                 connection.send(content: Data(request.utf8), completion: .contentProcessed { _ in })
                 connection.receive(minimumIncompleteLength: 12, maximumLength: 256) { data, _, _, _ in
-                    let ok = data.map { $0.starts(with: Array("HTTP/1.1 200".utf8)) } ?? false
+                    // Any HTTP status proves the accept loop is alive: at a session cap the probe is answered 503 or
+                    // reset, and rebuilding a healthy listener under load would only cause an outage. Having connected,
+                    // an empty read is the same proof; only a garbled answer is wrong.
+                    let ok = data.map { $0.starts(with: Array("HTTP/1.".utf8)) } ?? true
                     conclude(ok, "bad answer")
                 }
             case .failed, .waiting:

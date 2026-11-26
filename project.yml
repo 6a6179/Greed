@@ -80,10 +80,11 @@ targets:
     type: application
     platform: macOS
     deploymentTarget: "15.0"
-    sources: [ { path: App/macOS } ]
+    # build/generated holds HelperPinData.swift, written by scripts/build-mac.sh after the helpers are signed.
+    sources: [ { path: App/macOS, excludes: ["Tests/**"] }, { path: build/generated, optional: true } ]
     dependencies:
       - package: GreedKit
-        products: [GreedProtocol, GreedSupport, GreedProxy, GreedLink]
+        products: [GreedProtocol, GreedSupport, GreedProxy, GreedLink, GreedHelperProtocol, GreedMacNet]
     info:
       path: App/macOS/Info.plist
       properties:
@@ -93,7 +94,7 @@ targets:
         GreedGitSHA: $(GREED_GIT_SHA)
         LSUIElement: true
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
-        NSLocalNetworkUsageDescription: Greed connects to the Greed app on your iPhone over USB.
+        NSLocalNetworkUsageDescription: Greed connects to the Greed app on your iPhone over USB, or over Wi-Fi or Personal Hotspot when LAN fallback is on.
     settings:
       base:
         PRODUCT_NAME: Greed
@@ -107,6 +108,25 @@ targets:
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: NO
 
+  GreedMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources: [ { path: App/macOS/Logic }, { path: App/macOS/Tests } ]
+    dependencies:
+      - package: GreedKit
+        products: [GreedProtocol, GreedLink, GreedHelperProtocol, GreedMacNet]
+    settings:
+      base:
+        PRODUCT_NAME: GreedMacTests
+        PRODUCT_BUNDLE_IDENTIFIER: app.greed.mac.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+
 schemes:
   GreedPhone:
     build: { targets: { GreedPhone: all } }
@@ -115,4 +135,5 @@ schemes:
   GreedMac:
     build: { targets: { GreedMac: all } }
     run: { config: Debug }
+    test: { config: Debug, targets: [GreedMacTests] }
     archive: { config: Release }
