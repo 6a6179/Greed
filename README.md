@@ -23,7 +23,7 @@ Early. The pieces build and are unit-tested on a Mac. What has **not** been veri
 
 - Anything privileged. The helper, the tunnel and the system-proxy code have only run against recording fakes and in `greedd --dry-run`; none of it has run as root against a real network configuration.
 - CI. The workflow file has never run on GitHub.
-- Anything on a real iPhone: background survival, how long iOS keeps the proxy alive, how it behaves on a locked phone.
+- Most things on a real iPhone. One short session checked the USB link and the download speed ([docs/DECISIONS.md](docs/DECISIONS.md)). Background survival, how long iOS keeps the proxy alive and how it behaves on a locked phone are untested.
 - Carrier behaviour. Whether your carrier meters or throttles traffic that reaches it this way is unknown until measured. Check your own plan.
 - Re-signing: that a given signing service keeps `UIBackgroundModes` and the usage strings. `scripts/inspect-signed-ipa.sh` exists to check that.
 
