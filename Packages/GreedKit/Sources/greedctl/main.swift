@@ -16,7 +16,7 @@ Every command takes --json. Device serial numbers are shortened unless --full-ud
   mark <label>                          POST /mark
   forward [--port N] [--duration S] [--lan] [--monitor-bypass] [--manual ADDR]... [--store-dir DIR]
                                         run the forwarder on 127.0.0.1 (default \(47080)) with health probing; --lan adds the paired-LAN fallback
-                                        when USB is absent, --monitor-bypass counts bytes on the hotspot-facing interface that skip Greed
+                                        when USB is absent or attached but not answering, --monitor-bypass counts bytes on the hotspot-facing interface that skip Greed
   probe link|speed|nat64|pin|load       device-test measurements, exit 0 only on a pass
       speed --url http://H/file [--seconds 60 --warmup 15 --phone-mbps X --min-mbps 3 --user-agent S]
                                         asks the phone to download up to --phone-bytes (default 10000000) for at most

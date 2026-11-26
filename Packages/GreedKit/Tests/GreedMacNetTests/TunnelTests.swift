@@ -235,6 +235,36 @@ extension MacNetTests {
             #expect(rig.log.entries.contains { $0.hasPrefix("store.add") } == false, "the system is never pointed at an engine that does not answer")
         }
 
+        /// A freshly installed engine binary can miss the first try.
+        @Test func theDNSReadinessStepTriesAgainWhenNothingAnswers() throws {
+            let rig = Rig()
+            let s = try rig.session()
+            rig.fakes.dns.stayQuiet(for: 2)
+            #expect(try rig.tunnelUp(s).ok)
+            #expect(rig.log.entries.filter { $0.hasPrefix("dns.probe") }.count == 3)
+            #expect(rig.log.entries.contains { $0.hasPrefix("store.add") })
+        }
+
+        @Test func theDNSReadinessStepGivesUpAfterThreeSilentTries() throws {
+            let rig = Rig()
+            let s = try rig.session()
+            rig.fakes.dns.setAnswer(.failure(BackendError("no answer")))
+            let response = try rig.tunnelUp(s)
+            #expect(response.error?.code == .backendFailure)
+            #expect(response.error?.message.contains("DNS readiness") == true)
+            #expect(rig.log.entries.filter { $0.hasPrefix("dns.probe") }.count == 3)
+            #expect(rig.log.entries.contains { $0.hasPrefix("store.add") } == false)
+            #expect(rig.log.entries.contains("engine.terminate"))
+        }
+
+        @Test func aWrongDNSAnswerIsNotRetried() throws {
+            let rig = Rig()
+            let s = try rig.session()
+            rig.fakes.dns.setAnswer(.success("93.184.216.34"))
+            _ = try rig.tunnelUp(s)
+            #expect(rig.log.entries.filter { $0.hasPrefix("dns.probe") }.count == 1)
+        }
+
         @Test func anAnswerOutsideTheFakePoolIsAFailure() throws {
             let rig = Rig()
             let s = try rig.session()

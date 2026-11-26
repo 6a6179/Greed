@@ -104,8 +104,9 @@ final class AppModel {
     @ObservationIgnored let logger = Logger(subsystem: "app.greed.mac", category: "state")
     /// Failures are logged at a level the unified log keeps. The state dump above is info and is not kept.
     @ObservationIgnored let modeLogger = Logger(subsystem: "app.greed.mac", category: "mode")
-    /// The last failed starts and refusals, newest last, so a retry does not erase the first one.
-    private(set) var recentFailures: [String] = []
+    /// The last failed starts and refusals, so a retry does not erase the first one. The full text lives only here;
+    /// the unified log gets it as private.
+    private(set) var recentFailures = ProblemList()
     @ObservationIgnored private var phoneUnavailableSince: Date?
     @ObservationIgnored private var factsTick = 0
 
@@ -353,11 +354,14 @@ final class AppModel {
 
     private func fail(_ current: Session, _ error: any Error) {
         guard session === current else { return }
+        let text: String
         if case LinkForwarder.StartError.noFreePort(let first, let tried, _) = error {
-            startError = "Ports \(first) to \(first + UInt16(tried - 1)) are all in use. Close the program using them, then turn Greed on again."
+            text = "Ports \(first) to \(first + UInt16(tried - 1)) are all in use. Close the program using them, then turn Greed on again."
         } else {
-            startError = "\(error)"
+            text = "\(error)"
         }
+        startError = text
+        recordProblem(id: "start-failed", severity: .error, text: "Greed did not start: \(text)")
         session = nil
         mode = .off
         switchingTo = nil
@@ -471,7 +475,7 @@ final class AppModel {
             Task { await refreshFacts() }
         } catch {
             let failure = error as? HelperClientError ?? .disconnected("\(error)")
-            modeLogger.error("mode \(target.rawValue, privacy: .public) failed: \(String(describing: failure), privacy: .public)")
+            modeLogger.error("mode \(target.rawValue, privacy: .public) failed: \(NoticeFactory.failureCode(failure), privacy: .public) \(String(describing: failure), privacy: .private)")
             post(NoticeFactory.failed(failure, mode: target))
             if previous.needsHelper, previous != target {
                 // Switching takes the old mode down first, so "your network is as it was" does not hold.
@@ -627,11 +631,21 @@ final class AppModel {
         return list.filter { !dismissedNotices.contains($0.id) }
     }
 
+    /// Writes a problem to the unified log and keeps it for the Diagnostics window. The id and severity are public; the
+    /// text is private because it can name network services.
+    func recordProblem(id: String, severity: Notice.Severity, text: String) {
+        let flat = ProblemList.oneLine(text)
+        if severity == .error {
+            modeLogger.error("problem \(id, privacy: .public): \(flat, privacy: .private)")
+        } else {
+            modeLogger.notice("problem \(id, privacy: .public) (\(severity.rawValue, privacy: .public)): \(flat, privacy: .private)")
+        }
+        recentFailures.add("\(id): \(flat)", at: Date())
+    }
+
     func post(_ notice: Notice) {
         if notice.severity != .info {
-            let line = NoticeFactory.logLine(for: notice)
-            if notice.severity == .error { modeLogger.error("\(line, privacy: .public)") } else { modeLogger.notice("\(line, privacy: .public)") }
-            recentFailures = Array((recentFailures + [line]).suffix(20))
+            recordProblem(id: notice.id, severity: notice.severity, text: NoticeFactory.logDetail(for: notice))
         }
         dismissedNotices.remove(notice.id)
         transientNotices.removeAll { $0.id == notice.id }

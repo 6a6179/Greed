@@ -26,11 +26,20 @@ private func lanOptions(
     return o
 }
 
-private func configuration(_ mux: FakeUsbmuxd, lan: LanOptions, usbRecheckInterval: Double = 15) -> LinkConfiguration {
+private func configuration(
+    _ mux: FakeUsbmuxd, lan: LanOptions, usbRecheckInterval: Double = 15, silenceDeadline: Double = 0.6, probeDeadline: Double = 3
+) -> LinkConfiguration {
     LinkConfiguration(
         usbmux: UsbmuxClient(socketPath: mux.socketPath), forwarderPort: 0, healthyInterval: 0.2, unhealthyBackoff: [0.05, 0.1], idleInterval: 0.3,
-        silenceDeadline: 0.6, probeDeadline: 3, lan: lan, usbRecheckInterval: usbRecheckInterval
+        silenceDeadline: silenceDeadline, probeDeadline: probeDeadline, lan: lan, usbRecheckInterval: usbRecheckInterval
     )
+}
+
+/// Every snapshot the supervisor publishes, in order. A subscriber's stream keeps only the newest and can skip states.
+private func recordPublished(_ supervisor: LinkSupervisor) async -> Locked<[LinkSnapshot]> {
+    let seen = Locked<[LinkSnapshot]>([])
+    await supervisor.observePublishedForTesting { snapshot in seen.withLock { $0.append(snapshot) } }
+    return seen
 }
 
 extension LinkTests {
@@ -143,21 +152,106 @@ extension LinkTests {
             let port = try await supervisor.start()
             defer { Task { await supervisor.stop() } }
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+            // From here on every published state counts; the start-up ones (nothing known yet) do not.
+            let seen = await recordPublished(supervisor)
 
-            let seen = Locked<[LinkSnapshot]>([])
-            let stream = await supervisor.snapshots()
-            let collector = Task { for await snapshot in stream { seen.withLock { $0.append(snapshot) } } }
-            defer { collector.cancel() }
             mux.attach(.init(deviceID: 1, udid: fakeUDID))
             #expect(await reaches(supervisor) { $0.usbSilent })
             let during = try await curlThroughSocks(proxyPort: port, url: "http://127.0.0.1:\(origin.port)/hello")
             #expect(during.exitCode == 0)
 
+            #expect(await waitUntil { seen.withLock { $0.contains { $0.devices.count == 1 } } }, "the attach was published")
             let all = seen.withLock { $0 }
-            #expect(all.contains { $0.devices.count == 1 })
             #expect(!all.contains { $0.link == .usb }, "no snapshot may show the silent cable as the link")
             #expect(!all.contains { $0.state != .ready }, "the phone was reachable the whole time")
             #expect(!all.contains { $0.forwarder.fastReject })
+        }
+
+        @Test func aClientHeldThroughAFirstPassLongerThanTheOldLimitStillGoesToTheLan() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let origin = try await LocalOrigin.start(.http)
+            defer { origin.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            // The first wait (2 s) and a silent cable (6 s) take longer than the old fixed 5 s hold before the LAN is even tried.
+            let supervisor = LinkSupervisor(
+                configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()]), silenceDeadline: 6, probeDeadline: 8)
+            )
+            let seen = await recordPublished(supervisor)
+            let port = try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            let early = try await curlThroughSocks(proxyPort: port, url: "http://127.0.0.1:\(origin.port)/hello", maxTime: 40)
+            #expect(early.exitCode == 0, "the client must wait for the verdict, not be dialled into the silent cable")
+            #expect(early.seconds > 5, "the first pass was supposed to outlast the old limit, but the client was served after \(early.seconds) s")
+            #expect(await supervisor.current().link == .lan)
+            #expect(!seen.withLock { $0 }.contains { $0.link == .usb }, "no route is committed to the cable before it has answered")
+        }
+
+        @Test func aStopDuringALanCycleLeavesNoRouteBehind() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            var options = lanOptions(store: store, candidates: [phone.candidate()])
+            let entered = Locked(false)
+            let release = DispatchSemaphore(value: 0)
+            let candidate = phone.candidate()
+            options.discovery = { _, _ in
+                entered.withLock { $0 = true }
+                _ = release.wait(timeout: .now() + 20)
+                return LanDiscovery(sources: [StaticSource(list: [candidate])], table: StaticTable(list: []), allowLoopback: true)
+            }
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            #expect(await waitUntil(timeout: 15) { entered.withLock { $0 } })
+            await supervisor.stop()
+            release.signal()
+            // The cycle finds the phone after the stop. Nothing of it may reach the state the stop reset.
+            #expect(!(await waitUntil(timeout: 1.5) { let s = await supervisor.current(); return s.link != .none || s.lastProbeAt != nil }))
+        }
+
+        @Test func oneLanMissDoesNotHandTheRouteToASilentCable() async throws {
+            let phone = try await LanPhone.start()
+            let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let seen = await recordPublished(supervisor)
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && $0.usbSilent })
+
+            let before = seen.withLock { $0.count }
+            await phone.stop()
+            #expect(await reaches(supervisor) { $0.link == .usb })
+            let after = Array(seen.withLock { $0 }.dropFirst(before))
+            // The first miss is still the LAN's: kept as the link, with its own status and the miss noted.
+            let miss = after.firstIndex { $0.link == .lan && $0.lan.lastError != nil }
+            let handOver = after.firstIndex { $0.link == .usb }
+            #expect(miss != nil, "a single LAN miss must be published while the LAN is still the link")
+            if let miss, let handOver {
+                #expect(miss < handOver)
+                #expect(after[miss].state == .ready && !after[miss].forwarder.fastReject)
+                #expect(after[miss].lan.paired && after[miss].usbSilent)
+            }
+            #expect(!after.prefix { $0.link != .usb }.contains { $0.state != .ready }, "the LAN's state holds until its hysteresis ends")
         }
 
         @Test func aSilentCableAndADeadLanIsStillANonAnsweringPhone() async throws {

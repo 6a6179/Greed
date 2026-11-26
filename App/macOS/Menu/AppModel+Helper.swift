@@ -91,6 +91,7 @@ extension AppModel {
         } catch {
             helperPlan = nil
             helperPlanProblem = "\(error)"
+            recordProblem(id: "helper-plan", severity: .error, text: "The helper plan could not be made: \(error)")
         }
     }
 
@@ -130,7 +131,7 @@ extension AppModel {
                 case .refused(let why):
                     // The helper is up and would not delete the only record of the original proxy settings. Asking for a
                     // password to run the script would not change that, so stop and say why.
-                    helperOperation = .failed(NoticeFactory.uninstallRefused(why))
+                    failHelperOperation(NoticeFactory.uninstallRefused(why))
                     return
                 case .unreachable:
                     break
@@ -147,9 +148,15 @@ extension AppModel {
                     finishOperation(plan, ok: false, detail: detail)
                 }
             } catch {
-                helperOperation = .failed("Could not start the installer: \(error)")
+                failHelperOperation("Could not start the installer: \(error)")
             }
         }
+    }
+
+    /// An install or uninstall that did not work: shown in the helper window, and kept with the other problems.
+    private func failHelperOperation(_ text: String) {
+        helperOperation = .failed(text)
+        recordProblem(id: "helper-operation", severity: .error, text: text)
     }
 
     private enum SelfUninstall {
@@ -194,13 +201,15 @@ extension AppModel {
             redetectHelper()
             if ok, plan.kind == .uninstall, case .installed = helperSetup {
                 // The helper said it was removing itself, but its files are still there.
-                helperOperation = .failed("The helper reported success but its files are still installed. Run sudo sh scripts/uninstall-helper.sh in Terminal.")
+                failHelperOperation("The helper reported success but its files are still installed. Run sudo sh scripts/uninstall-helper.sh in Terminal.")
             } else if ok, plan.kind == .uninstall, !leftAlone.isEmpty {
                 helperOperation = .finished("The helper is removed, but Greed left the proxy settings of \(leftAlone.joined(separator: ", ")) alone because they were changed after Greed set them. They may still point at a port nobody serves. Check System Settings, Network, Proxies, or run scripts/greed-restore.sh.")
             } else {
-                helperOperation = ok
-                    ? .finished(plan.kind == .uninstall ? "The helper is removed." : "The helper is installed. \(detail)")
-                    : .failed(detail.isEmpty ? "The script failed." : detail)
+                if ok {
+                    helperOperation = .finished(plan.kind == .uninstall ? "The helper is removed." : "The helper is installed. \(detail)")
+                } else {
+                    failHelperOperation(detail.isEmpty ? "The script failed." : detail)
+                }
             }
             helperCompatible = true
             dumpIfChanged()

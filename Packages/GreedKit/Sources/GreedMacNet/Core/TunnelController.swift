@@ -7,11 +7,15 @@ public struct TunnelFailure: Error, CustomStringConvertible, Sendable {
     public var error: HelperProtocolError
     public var conflicts: [ConflictReport]?
     public var verification: TunnelVerification?
+    /// What the helper log says about this failure, beyond the code. Built only from fixed step names and an interface
+    /// name, never from error text, which can carry network service names. It never goes on the wire.
+    public var logDetail: String?
 
-    public init(_ error: HelperProtocolError, conflicts: [ConflictReport]? = nil, verification: TunnelVerification? = nil) {
+    public init(_ error: HelperProtocolError, conflicts: [ConflictReport]? = nil, verification: TunnelVerification? = nil, logDetail: String? = nil) {
         self.error = error
         self.conflicts = conflicts
         self.verification = verification
+        self.logDetail = logDetail
     }
 
     public var description: String { error.description }
@@ -38,6 +42,15 @@ public final class TunnelController: @unchecked Sendable {
         var socksPort: UInt16
         var generation: Int
     }
+
+    /// A step of `up` that failed. `name` is a fixed string written in this file, safe for the log.
+    private struct StepError: Error {
+        var name: String
+        var error: HelperProtocolError
+    }
+
+    /// Tries the DNS readiness query makes before the step fails; each try has its own timeout.
+    static let dnsReadinessTries = 3
 
     private let backends: HelperBackends
     private let identity: HelperIdentity
@@ -86,11 +99,13 @@ public final class TunnelController: @unchecked Sendable {
 
         // 1. Stale state first, so AddTemporaryValue cannot be refused by a leftover key.
         do { _ = try sweeper.sweep(activeServiceID: nil) } catch {
-            throw TunnelFailure(HelperProtocolError(.backendFailure, "stale-state sweep failed: \(error)"))
+            throw TunnelFailure(
+                HelperProtocolError(.backendFailure, "stale-state sweep failed: \(error)"),
+                logDetail: Self.stepDetail("stale-state sweep", .backendFailure))
         }
         let before = detector.detect(ourInterface: nil)
         if !before.isEmpty {
-            throw TunnelFailure(HelperProtocolError(.conflict, before[0].detail), conflicts: before)
+            throw TunnelFailure(HelperProtocolError(.conflict, before[0].detail), conflicts: before, logDetail: Self.conflictDetail(before[0].interface))
         }
 
         generationCounter += 1
@@ -103,7 +118,7 @@ public final class TunnelController: @unchecked Sendable {
             active = state
 
             // 3. Addresses.
-            try step("configure \(utun.name)") {
+            try step("configure \(utun.name)", logName: "configure interface") {
                 try backends.commands.runChecked(CommandPolicy.ifconfig, [
                     utun.name, "inet", TunnelAddressing.localV4, TunnelAddressing.localV4, "netmask", "255.255.255.255",
                     "mtu", String(TunnelAddressing.mtu), "up",
@@ -129,9 +144,20 @@ public final class TunnelController: @unchecked Sendable {
             }
 
             // 6. The engine must answer before the system is pointed at it.
-            let answer = try step("DNS readiness") { try backends.dns.queryFakeIP(server: TunnelAddressing.dnsV4, timeout: 2) }
+            // A freshly installed engine binary can take longer than one try to start answering. Only silence is retried;
+            // a wrong answer means the engine is up and misconfigured.
+            let answer = try step("DNS readiness") {
+                var tries = 1
+                while true {
+                    do { return try backends.dns.queryFakeIP(server: TunnelAddressing.dnsV4, timeout: 2) } catch {
+                        guard tries < Self.dnsReadinessTries else { throw error }
+                        tries += 1
+                        backends.clock.sleep(0.5)
+                    }
+                }
+            }
             guard answer.hasPrefix(TunnelAddressing.fakeIPPrefix) else {
-                throw HelperProtocolError(.backendFailure, "DNS readiness: the engine answered \(answer), not a fake IP")
+                throw StepError(name: "DNS readiness", error: HelperProtocolError(.backendFailure, "DNS readiness: the engine answered \(answer), not a fake IP"))
             }
 
             // 7. The fabricated primary service. A refused add is an error, never ignored.
@@ -149,7 +175,7 @@ public final class TunnelController: @unchecked Sendable {
             ]
             for (proto, value) in services {
                 let key = DynamicStoreKeys.serviceKey(state.serviceID, proto)
-                try step("publish \(key)") { try backends.store.addTemporary(key: key, value: value) }
+                try step("publish \(key)", logName: "publish service key") { try backends.store.addTemporary(key: key, value: value) }
                 active?.keysAdded.append(key)
             }
 
@@ -175,9 +201,11 @@ public final class TunnelController: @unchecked Sendable {
         } catch let failure as TunnelFailure {
             throw failure
         } catch {
-            let wrapped = error as? HelperProtocolError ?? HelperProtocolError(.backendFailure, "\(error)")
-            teardown(flush: true, cause: "step failed: \(wrapped.code.rawValue)")
-            throw TunnelFailure(wrapped)
+            let step = error as? StepError
+            let wrapped = step?.error ?? error as? HelperProtocolError ?? HelperProtocolError(.backendFailure, "\(error)")
+            let detail = step.map { Self.stepDetail($0.name, wrapped.code) } ?? "step failed: \(wrapped.code.rawValue)"
+            teardown(flush: true, cause: detail)
+            throw TunnelFailure(wrapped, logDetail: detail)
         }
     }
 
@@ -230,13 +258,26 @@ public final class TunnelController: @unchecked Sendable {
         return "The tunnel started but does not control the network: \(problems.joined(separator: "; "))\(culprit)."
     }
 
-    private func step<T>(_ name: String, _ body: () throws -> T) throws -> T {
+    static func stepDetail(_ name: String, _ code: HelperErrorCode) -> String { "step failed: \(name): \(code.rawValue)" }
+
+    /// The interface name is safe to log when it has the shape of a utun; anything else is left out.
+    static func conflictDetail(_ interface: String?) -> String {
+        guard let interface else { return "conflict" }
+        let digits = interface.dropFirst(4)
+        let isUtun = interface.hasPrefix("utun") && !digits.isEmpty && digits.count <= 6 && digits.allSatisfy(\.isASCII) && digits.allSatisfy(\.isNumber)
+        return isUtun ? "conflict (\(interface))" : "conflict"
+    }
+
+    /// Runs one step. The message sent to the app starts with `name`; the log gets `logName`, which must be a fixed
+    /// string (a message can carry an interface or service identifier).
+    private func step<T>(_ name: String, logName: String? = nil, _ body: () throws -> T) throws -> T {
+        let logName = logName ?? name
         do {
             return try body()
         } catch let error as HelperProtocolError {
-            throw HelperProtocolError(error.code, "\(name): \(error.message)")
+            throw StepError(name: logName, error: HelperProtocolError(error.code, "\(name): \(error.message)"))
         } catch {
-            throw HelperProtocolError(.backendFailure, "\(name): \(error)")
+            throw StepError(name: logName, error: HelperProtocolError(.backendFailure, "\(name): \(error)"))
         }
     }
 }

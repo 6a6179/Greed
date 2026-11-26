@@ -69,7 +69,7 @@ enum LanCommands {
             for (i, row) in rows.enumerated() {
                 lines.append("  \(i + 1). \(row.candidate)  \(row.usable ? "USABLE" : "no")  \(row.result)  (\(Int(row.milliseconds)) ms)")
             }
-            lines.append(report.usable > 0 ? "result: \(report.usable) usable. The app would use #\(rows.firstIndex { $0.usable }! + 1) when USB is absent." : "result: none usable")
+            lines.append(report.usable > 0 ? "result: \(report.usable) usable. The app would use #\(rows.firstIndex { $0.usable }! + 1) when USB is absent or silent." : "result: none usable")
             return lines.joined(separator: "\n")
         }
         return report.usable > 0 ? 0 : 1

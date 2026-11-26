@@ -45,6 +45,10 @@ public final class LinkForwarder: @unchecked Sendable {
         var relay: Relay?
         /// Accepted before the link decision: waiting, not dialled yet.
         var held = false
+        /// The stream to the phone, once it is open.
+        var upstream: NWConnection?
+        /// Bytes the client sent while held. They were read only to notice a hang-up, so they go to the phone first.
+        var early: [UInt8] = []
     }
 
     private let queue = DispatchQueue(label: "app.greed.link-forwarder")
@@ -60,7 +64,6 @@ public final class LinkForwarder: @unchecked Sendable {
     private var fastReject = false
     /// No decision has been made yet about whether the link can serve, so clients are held instead of dialled.
     private var undecided: Bool
-    private var holdEpoch = 0
     private var sessions: [Int: Session] = [:]
     private var nextID = 0
     private var total: UInt64 = 0
@@ -79,7 +82,8 @@ public final class LinkForwarder: @unchecked Sendable {
     /// How long a running listener may sit in `waiting` (Network.framework may recover from a network flap) before it
     /// counts as failed.
     var waitGrace: Double = 15
-    /// The longest a client is held for a link decision that does not come; it is then dialled with the route as it stands.
+    /// The longest a client is held for a link decision that does not come; it is then reset, because with no decision the
+    /// route is not known to work and a dial could hang on a silent link. The supervisor sets it to outlast its first pass.
     var holdLimit: Double = 5
 
     /// With `startUndecided`, clients that arrive before `setFastReject` is first called are held, not dialled: the route
@@ -228,11 +232,11 @@ public final class LinkForwarder: @unchecked Sendable {
         }
     }
 
-    /// Holds new clients again until the next `setFastReject`.
+    /// Holds new clients again until the next `setFastReject`. A verdict from before is forgotten with the decision.
     public func holdUntilDecided() {
         queue.sync {
             undecided = true
-            holdEpoch &+= 1
+            fastReject = false
         }
     }
 
@@ -261,7 +265,7 @@ public final class LinkForwarder: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(queue))
         total &+= 1
         client.start(queue: queue)
-        if fastReject || sessions.count >= maxSessions {
+        if sessions.count >= maxSessions || (!undecided && fastReject) {
             rejected &+= 1
             client.forceCancel()
             return
@@ -279,7 +283,8 @@ public final class LinkForwarder: @unchecked Sendable {
             }
         }
         if undecided {
-            armHoldTimer()
+            armHoldTimer(id: id)
+            watchHeld(id: id, client: client)
         } else {
             startDial(id: id)
         }
@@ -302,7 +307,6 @@ public final class LinkForwarder: @unchecked Sendable {
     private func release(fastReject reject: Bool) {
         dispatchPrecondition(condition: .onQueue(queue))
         undecided = false
-        holdEpoch &+= 1
         fastReject = reject
         for (id, session) in sessions where session.held {
             if reject {
@@ -317,12 +321,40 @@ public final class LinkForwarder: @unchecked Sendable {
         }
     }
 
-    /// A hold that outlives its decision would hang browsers, so it ends on its own.
-    private func armHoldTimer() {
-        let epoch = holdEpoch
+    /// A hold that outlives its decision would hang browsers, so it ends on its own. The client is reset, never dialled:
+    /// nothing has said the route works.
+    private func armHoldTimer(id: Int) {
         queue.asyncAfter(deadline: .now() + holdLimit) { [self] in
-            guard undecided, holdEpoch == epoch else { return }
-            release(fastReject: fastReject)
+            guard let session = sessions[id], session.held else { return }
+            rejected &+= 1
+            session.client.stateUpdateHandler = nil
+            session.client.forceCancel()
+            sessions[id] = nil
+        }
+    }
+
+    /// A held client has no relay, so nothing would read from it and a hang-up would go unnoticed until the release. One
+    /// receive watches for it. Whatever the client sends meanwhile is kept for the phone (or forwarded at once when the
+    /// relay is already running). While no relay owns the client the watch is armed again after each chunk, so a hang-up
+    /// after the request bytes is still seen. Past 64 KiB kept it stops reading, so TCP backpressure makes the client wait,
+    /// as in a relay.
+    private func watchHeld(id: Int, client: NWConnection) {
+        client.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [self] data, _, isComplete, error in
+            dispatchPrecondition(condition: .onQueue(queue))
+            guard let session = sessions[id], session.client === client else { return }
+            if let data, !data.isEmpty {
+                if let upstream = session.upstream {
+                    // The relay's own receive is queued behind this one, so these bytes are the first the phone must see.
+                    finishedUp &+= UInt64(data.count)
+                    upstream.send(content: data, completion: .contentProcessed { _ in })
+                } else {
+                    sessions[id]?.early.append(contentsOf: data)
+                    if session.early.count + data.count < 64 * 1024 { watchHeld(id: id, client: client) }
+                }
+            } else if error != nil || isComplete {
+                // With a relay running, its own receive sees the same end.
+                abandon(id: id)
+            }
         }
     }
 
@@ -336,7 +368,9 @@ public final class LinkForwarder: @unchecked Sendable {
             finish(id: id)
         }
         sessions[id]?.relay = relay
-        relay.start()
+        sessions[id]?.upstream = upstream
+        sessions[id]?.early = []
+        relay.start(initialToUpstream: session.early)
     }
 
     private func dialFailed(id: Int) {

@@ -15,16 +15,49 @@ extension MacNetTests {
             rig.fakes.dns.setAnswer(.failure(BackendError("no answer")))
             _ = try rig.tunnelUp(s)
             let lines = rig.lines.with { $0 }
-            #expect(lines.contains { $0.contains("request tunnel.up failed: backend-failure") })
-            #expect(lines.contains("tunnel down (step failed: backend-failure)"))
+            #expect(lines.contains("request tunnel.up failed: step failed: DNS readiness: backend-failure"))
+            #expect(lines.contains("tunnel down (step failed: DNS readiness: backend-failure)"))
         }
 
         @Test func aVerificationFailureNamesTheCauseOfTheTeardown() throws {
             let rig = Rig()
             let s = try rig.session()
+            // Every step succeeds; the first resolver stays somebody else's, so verification fails.
+            rig.fakes.commands.setResponse(CommandPolicy.scutil, ["--dns"], CommandResult(stdout: """
+                DNS configuration
+
+                resolver #1
+                  nameserver[0] : 100.100.100.100
+                  if_index : 51 (utun29)
+                  flags    : Request A records
+
+                """))
+            #expect(try rig.tunnelUp(s).error?.code == .verifyFailed)
+            let lines = rig.lines.with { $0 }
+            #expect(lines.contains("tunnel down (verification failed)"))
+            #expect(lines.contains("request tunnel.up failed: verify-failed"))
+        }
+
+        @Test func aStepNameInTheLogIsFixedAndCarriesNoErrorText() throws {
+            let rig = Rig()
+            let s = try rig.session()
+            rig.fakes.commands.setResponse(
+                CommandPolicy.ifconfig, ["utun9", "inet", "198.18.0.1", "198.18.0.1", "netmask", "255.255.255.255", "mtu", "1500", "up"],
+                CommandResult(status: 1, stderr: "Wi-Fi of Alice's iPhone"))
+            _ = try rig.tunnelUp(s)
+            let text = rig.lines.with { $0 }.joined(separator: "\n")
+            #expect(text.contains("tunnel down (step failed: configure interface: backend-failure)"))
+            #expect(!text.contains("Alice"))
+        }
+
+        @Test func aWrongDNSAnswerNamesTheStep() throws {
+            let rig = Rig()
+            let s = try rig.session()
             rig.fakes.dns.setAnswer(.success("93.184.216.34"))
             _ = try rig.tunnelUp(s)
-            #expect(rig.lines.with { $0 }.contains { $0.hasPrefix("request tunnel.up failed: ") })
+            let lines = rig.lines.with { $0 }
+            #expect(lines.contains("request tunnel.up failed: step failed: DNS readiness: backend-failure"))
+            #expect(!lines.contains { $0.contains("93.184") })
         }
 
         @Test func gateRefusalsAreLogged() throws {
@@ -44,7 +77,7 @@ extension MacNetTests {
             rig.fakes.commands.setResponse(CommandPolicy.netstat, ["-rn", "-f", "inet"], CommandResult(stdout: Self.foreignDefault))
             _ = try rig.tunnelUp(s)
             let lines = rig.lines.with { $0 }
-            #expect(lines.contains { $0.hasPrefix("request tunnel.up failed: conflict") })
+            #expect(lines.contains("request tunnel.up failed: conflict (utun29)"))
             #expect(!lines.contains { $0.hasPrefix("tunnel down") })
         }
 

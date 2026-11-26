@@ -62,6 +62,8 @@ public final class HelperService: @unchecked Sendable {
     private let backends: HelperBackends
     private let identity: HelperIdentity
     private let log: HelperLog
+    /// Set by a failed tunnel.up for the log line that `handle` writes right after; never part of the reply.
+    private var lastFailureDetail: String?
     private let proxy: ProxyModeController
     private let tunnel: TunnelController
 
@@ -251,6 +253,7 @@ public final class HelperService: @unchecked Sendable {
         touch()
         let reply = dispatch(envelope, session: current)
         logFailure(envelope.request.verb, reply.response)
+        lastFailureDetail = nil
         if session?.id == id { touch() }
         return reply
     }
@@ -259,11 +262,13 @@ public final class HelperService: @unchecked Sendable {
     /// message is not logged: it can name network services, which users name after themselves or their phone.
     private func logFailure(_ verb: HelperVerb, _ response: HelperResponse) {
         guard let error = response.error, verb != .ping, verb != .status else { return }
-        log(Self.failureLine(verb: verb, code: error.code))
+        log(Self.failureLine(verb: verb, code: error.code, detail: lastFailureDetail))
     }
 
-    static func failureLine(verb: HelperVerb, code: HelperErrorCode) -> String {
-        "request \(verb.rawValue) failed: \(code.rawValue)"
+    /// `detail` is already log-safe text from the helper itself (a fixed step name and the code, or a utun name); it
+    /// replaces the bare code.
+    static func failureLine(verb: HelperVerb, code: HelperErrorCode, detail: String? = nil) -> String {
+        "request \(verb.rawValue) failed: \(detail ?? code.rawValue)"
     }
 
     private func dispatch(_ envelope: HelperEnvelope, session current: Session) -> ServiceReply {
@@ -340,6 +345,7 @@ public final class HelperService: @unchecked Sendable {
             } catch {
                 // The tunnel writes no proxy journal, so a journal still here is the leftover one that could not be
                 // restored; the retry already armed for it keeps going.
+                lastFailureDetail = (error as? TunnelFailure)?.logDetail
                 return failure(id, error)
             }
 

@@ -7,7 +7,7 @@ import GreedProtocol
 /// Settings for the LAN fallback and for leak visibility. The defaults change nothing: the supervisor behaves exactly as
 /// the USB-only one until the app turns something on.
 public struct LanOptions: Sendable {
-    /// Use a paired phone over the LAN when no USB device is attached, and keep the pairing fresh over USB.
+    /// Use a paired phone over the LAN when no USB device is attached or the attached one does not answer, and keep the pairing fresh over USB.
     public var enabled = false
     /// Count bytes that reach the phone's hotspot interface without going through Greed. Works over USB alone.
     public var monitorBypass = false

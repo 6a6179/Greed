@@ -196,6 +196,7 @@ enum BasicCommands {
             var lastStats = Date.distantPast
             var lastLink: LinkKind?
             var lastWarnings: [LinkWarning] = []
+            var lastSilent: String?
             for await snap in stream {
                 if out.json {
                     print(Output.encode(ForwardLine(time: Date(), snapshot: snap), pretty: false))
@@ -204,6 +205,11 @@ enum BasicCommands {
                 if snap.link != lastLink {
                     print("[\(timestamp())] link \(snap.link.rawValue)\(snap.lan.activeCandidate.map { "  \($0)" } ?? "")")
                     lastLink = snap.link
+                }
+                let silent = snap.usbSilent ? (snap.usbSilentDetail ?? "no answer") : nil
+                if silent != lastSilent {
+                    print("[\(timestamp())] " + (silent.map { "USB attached but not answering: \($0)" } ?? "USB is no longer silent"))
+                    lastSilent = silent
                 }
                 if snap.warnings != lastWarnings {
                     for w in snap.warnings where !lastWarnings.contains(w) { print("[\(timestamp())] WARNING \(w.kind.rawValue): \(w.message)") }

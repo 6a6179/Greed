@@ -8,9 +8,10 @@ import GreedHelperProtocol
 /// people who wrote it; the dev path wires recording fakes and refuses to run as root.
 public enum HelperDaemon {
     static func stderrLog() -> HelperLog {
-        { line in
+        let file = CappedLogFile(descriptor: STDERR_FILENO, path: HelperPaths.logFile)
+        return { line in
             let stamp = ISO8601DateFormatter().string(from: Date())
-            FileHandle.standardError.write(Data("\(stamp) greedd: \(line)\n".utf8))
+            file.append("\(stamp) greedd: \(line)\n")
         }
     }
 

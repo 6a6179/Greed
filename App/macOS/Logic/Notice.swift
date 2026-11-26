@@ -38,11 +38,30 @@ struct Notice: Identifiable, Equatable, Sendable {
 }
 
 enum NoticeFactory {
-    /// What goes to the unified log for an error or warning notice, on one line. Notice text is written by Greed or by
-    /// the helper (step names, interface and program names) and never contains an address the user browsed.
+    /// The title and body of a notice on one line. This is the private part of a log entry and what the recent-problems
+    /// list keeps: the text can name network services, VPN programs and interfaces, which users name after themselves,
+    /// so only the notice id and severity may be written to the unified log as public.
+    static func logDetail(for notice: Notice) -> String {
+        [notice.title, notice.body].map(ProblemList.oneLine).joined(separator: ": ")
+    }
+
+    /// The line the recent-problems list keeps for a notice: the id, then `logDetail`.
     static func logLine(for notice: Notice) -> String {
-        let flat = [notice.title, notice.body].map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }
-        return "notice \(notice.id): \(flat[0]): \(flat[1])"
+        "notice \(notice.id): \(logDetail(for: notice))"
+    }
+
+    /// A short word for a failure of the helper connection, safe to write as public: the helper's own error code, or
+    /// the kind of connection failure. The description of the error is not safe, see `logDetail`.
+    static func failureCode(_ error: HelperClientError) -> String {
+        switch error {
+        case .helper(let body): body.code.rawValue
+        case .unreachable: "unreachable"
+        case .notConnected: "not-connected"
+        case .disconnected: "disconnected"
+        case .timeout: "timeout"
+        case .protocolViolation: "protocol-violation"
+        case .versionMismatch: "version-mismatch"
+        }
     }
 
     // MARK: Helper-initiated restores

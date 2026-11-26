@@ -41,6 +41,17 @@ public struct LinkConfiguration: Sendable {
         self.lan = lan
         self.usbRecheckInterval = usbRecheckInterval
     }
+
+    /// The first verdict waits for the first usbmux event, so a device that is already attached is not reported as missing.
+    static let firstEventWait: Double = 2
+
+    /// The longest the first probe pass can run before it decides: the wait for the first event, a USB probe, and (with
+    /// LAN access on) a LAN cycle that tries the active address and then every candidate, plus a margin. Clients are held
+    /// that long, so none is dialled over a route that has not proven itself.
+    var firstDecisionBound: Double {
+        let lanCycle = lan.enabled ? 2 * (lan.connectTimeout + lan.authDeadline) : 0
+        return Self.firstEventWait + probeDeadline + lanCycle + 5
+    }
 }
 
 public struct LinkDevice: Sendable, Equatable, Codable {
@@ -112,6 +123,7 @@ public actor LinkSupervisor {
     private var usbFailure: (deviceID: Int, outcome: ProbeOutcome, at: ContinuousClock.Instant)?
     private var subscribers: [Int: AsyncStream<LinkSnapshot>.Continuation] = [:]
     private var nextSubscriber = 0
+    private var publishObserver: (@Sendable (LinkSnapshot) -> Void)?
     private var eventsTask: Task<Void, Never>?
     private var probeTask: Task<Void, Never>?
     private let wakeup = Wakeup()
@@ -135,6 +147,7 @@ public actor LinkSupervisor {
             case .lan(let dialer): return try await dialer.dial(queue)
             }
         }, startUndecided: true)
+        forwarder.holdLimit = configuration.firstDecisionBound
     }
 
     /// Starts the forwarder and the background work. Returns the forwarder's bound port.
@@ -296,10 +309,11 @@ public actor LinkSupervisor {
         var decided = false
         // Whether the last wait ended on a signal (a plug, an unplug, a wake) rather than on its timeout.
         var signaled = true
-        // The first verdict waits for the first usbmux event, so a device that is already attached is not reported as missing.
-        await wakeup.wait(timeout: 2)
+        await wakeup.wait(timeout: LinkConfiguration.firstEventWait)
         while !Task.isCancelled {
             await rebindForwarderIfFailed()
+            // stop() landed during the rebind: the forwarder it stopped must not be touched again.
+            if Task.isCancelled { break }
             let device = selectedDevice()
             var outcome = ProbeOutcome.noDevice
             var source: String?
@@ -313,8 +327,9 @@ public actor LinkSupervisor {
                    failure.at.duration(to: .now) < .seconds(configuration.usbRecheckInterval) {
                     usbOutcome = failure.outcome
                 } else {
-                    // A working LAN link stays the route until the USB probe has answered.
-                    if linkKind != .lan {
+                    // A working LAN link stays the route until the USB probe has answered, and until some verdict has been
+                    // given no route is committed at all: the cable may be silent, and held clients wait for the answer.
+                    if linkKind != .lan, decided {
                         dialTarget.value = .usb(device.deviceID)
                         linkKind = .usb
                     }
@@ -343,6 +358,16 @@ public actor LinkSupervisor {
                         source = Self.lanSource
                         outcome = found
                         silentUsb = usbOutcome
+                    } else if linkKind == .lan, trackedSource == Self.lanSource {
+                        // One LAN miss is not a lost link: the route, the link kind and the tracker stay on the LAN until its
+                        // own hysteresis says it is gone. Only then does the silent cable's outcome stand.
+                        var lanTracker = tracker
+                        lanTracker.record(found)
+                        if lanTracker.state.phoneIsServing {
+                            source = Self.lanSource
+                            outcome = found
+                            silentUsb = usbOutcome
+                        }
                     }
                 }
                 if source == nil {
@@ -410,6 +435,8 @@ public actor LinkSupervisor {
         }
         let started = ContinuousClock.now
         let result = await LanCycle.run(LanCycleInput(pairing: pairing, active: lan.active, options: configuration.lan))
+        // stop() landed during the cycle: its reset state must not be overwritten.
+        if Task.isCancelled { return nil }
         let elapsed = started.duration(to: .now)
         lastProbeMilliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
         lastProbeAt = Date()
@@ -504,10 +531,14 @@ public actor LinkSupervisor {
     }
 
     private func publish() {
-        guard !subscribers.isEmpty else { return }
+        guard !subscribers.isEmpty || publishObserver != nil else { return }
         let snapshot = current()
+        publishObserver?(snapshot)
         for continuation in subscribers.values { continuation.yield(snapshot) }
     }
+
+    /// Test seam: sees every published snapshot. A subscriber's stream keeps only the newest, so it can skip states.
+    func observePublishedForTesting(_ observer: @escaping @Sendable (LinkSnapshot) -> Void) { publishObserver = observer }
 }
 
 enum DialRoute: Sendable {

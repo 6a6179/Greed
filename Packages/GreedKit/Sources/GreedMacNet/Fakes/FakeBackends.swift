@@ -504,10 +504,19 @@ public final class FakeDNSProbe: DNSProbing {
     private let answer = Guarded<Result<String, BackendError>>(.success("198.19.0.1"))
 
     public init(log: OperationLog) { self.log = log }
+    private let silentTries = Guarded<Int>(0)
     public func setAnswer(_ value: Result<String, BackendError>) { answer.with { $0 = value } }
+    /// The next `count` queries get no answer, then the configured answer applies.
+    public func stayQuiet(for count: Int) { silentTries.with { $0 = count } }
 
     public func queryFakeIP(server: String, timeout: Double) throws -> String {
         log.record("dns.probe \(server)")
+        let silent = silentTries.with { tries -> Bool in
+            guard tries > 0 else { return false }
+            tries -= 1
+            return true
+        }
+        if silent { throw BackendError("no DNS answer from \(server) within \(timeout) s") }
         return try answer.with { try $0.get() }
     }
 }

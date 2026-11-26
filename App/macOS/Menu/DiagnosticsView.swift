@@ -12,6 +12,7 @@ struct DiagnosticsView: View {
                 summary
                 counters
                 probeHistory
+                recentProblems
                 selftest
             }
             .padding(20)
@@ -66,6 +67,7 @@ struct DiagnosticsView: View {
     private func lanRows(_ s: LinkSnapshot) -> some View {
         section("Link and LAN")
         row("Carrying traffic", s.link.rawValue)
+        if s.usbSilent { row("USB cable", "attached but not answering\(s.usbSilentDetail.map { ": \($0)" } ?? "")") }
         row("LAN fallback", s.lan.enabled ? "on" : "off")
         row("Paired", s.lan.paired ? "yes (instance \(s.lan.pairedInstanceID.map { String($0.prefix(8)) } ?? "?"))" : "no")
         row("Phone LAN access", s.lan.phoneLanAccess?.rawValue ?? "unknown")
@@ -127,6 +129,25 @@ struct DiagnosticsView: View {
         GridRow {
             Text(label).foregroundStyle(.secondary)
             Text(value).textSelection(.enabled)
+        }
+    }
+
+    private var recentProblems: some View {
+        GroupBox("Recent problems") {
+            if model.recentFailures.isEmpty {
+                Text("None since Greed started.").foregroundStyle(.secondary).padding(4)
+            } else {
+                Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    ForEach(model.recentFailures.newestFirst) { entry in
+                        GridRow {
+                            Text(Format.clock(entry.at)).monospacedDigit().foregroundStyle(.secondary)
+                            Text(entry.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .font(.callout)
+                .padding(4)
+            }
         }
     }
 

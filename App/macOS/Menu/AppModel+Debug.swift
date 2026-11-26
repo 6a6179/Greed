@@ -69,7 +69,7 @@ extension AppModel {
         if let startError { out["startError"] = startError }
         out["noticeIDs"] = notices.map(\.id)
         out["notices"] = notices.map { ["id": $0.id, "severity": $0.severity.rawValue, "title": $0.title, "body": $0.body] }
-        if !recentFailures.isEmpty { out["failures"] = recentFailures }
+        if !recentFailures.isEmpty { out["failures"] = recentFailures.texts }
         out["modes"] = Dictionary(uniqueKeysWithValues: Mode.allCases.map { target -> (String, String) in
             (target.rawValue, availability(of: target).reason.map { "unavailable: \($0)" } ?? "available")
         })
@@ -131,8 +131,14 @@ extension AppModel {
         let signature = stateLine(includingCounters: false)
         guard signature != lastDumpedSignature else { return }
         lastDumpedSignature = signature
-        logger.info("\(signature, privacy: .public)")
+        let publicLine = publicSignature()
+        logger.info("\(publicLine, privacy: .public)")
         if dumpsState { printState() }
+    }
+
+    /// The state line for the unified log: the same, reduced to fixed vocabulary and counts (see PublicState).
+    private func publicSignature() -> String {
+        PublicState.line(from: stateDictionary())
     }
 
     func printState() {

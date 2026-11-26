@@ -135,7 +135,8 @@ final class NWConnectionBox: Sendable {
     func take() -> NWConnection? { storage.withLock { $0.take() } }
 }
 
-/// Which link carries the traffic. USB is preferred; LAN is a fallback for a paired phone when no USB device is there.
+/// Which link carries the traffic. USB is preferred; LAN is a fallback for a paired phone when no USB device is there or
+/// the attached one does not answer (the supervisor asks the selector with `.absent` for that case).
 public enum LinkKind: String, Sendable, Codable, Equatable {
     case usb, lan, none
 }
@@ -157,7 +158,7 @@ public struct LinkChoice: Sendable, Equatable {
 }
 
 public enum LinkSelector {
-    /// USB when a device is selected. LAN only when USB is absent, the user enabled LAN, the phone is paired and an
+    /// USB when a device is selected. LAN only when USB is absent (or silent, which the caller reports as absent), the user enabled LAN, the phone is paired and an
     /// authenticated probe found a candidate. Otherwise nothing, with the reason.
     public static func choose(usb: UsbAvailability, lanEnabled: Bool, paired: Bool, usableCandidate: LinkCandidate?) -> LinkChoice {
         switch usb {
