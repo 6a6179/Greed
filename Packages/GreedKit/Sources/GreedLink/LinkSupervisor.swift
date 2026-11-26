@@ -96,6 +96,8 @@ public actor LinkSupervisor {
     private var probeTask: Task<Void, Never>?
     private let wakeup = Wakeup()
     private var started = false
+    private var lastBoundPort: UInt16?
+    private var startTask: Task<UInt16, any Error>?
     private var settled = false
 
     public init(configuration: LinkConfiguration = LinkConfiguration()) {
@@ -117,10 +119,20 @@ public actor LinkSupervisor {
     /// Starts the forwarder and the background work. Returns the forwarder's bound port.
     @discardableResult
     public func start() async throws -> UInt16 {
-        // A second call must not reach the forwarder, which would refuse to bind again.
+        // A second call must not reach the forwarder, which would refuse to bind again. One that arrives while the
+        // first is still binding waits for it instead of binding a second listener.
         if started { return forwarder.snapshot().port ?? configuration.forwarderPort }
+        if let startTask { return try await startTask.value }
+        let task = Task { try await performStart() }
+        startTask = task
+        defer { startTask = nil }
+        return try await task.value
+    }
+
+    private func performStart() async throws -> UInt16 {
         let bound = try await forwarder.start(preferredPort: configuration.forwarderPort)
         started = true
+        lastBoundPort = bound
         let client = configuration.usbmux
         eventsTask = Task { [self] in
             for await event in client.events() { handle(event) }
@@ -262,11 +274,14 @@ public actor LinkSupervisor {
                 let elapsed = started.duration(to: .now)
                 lastProbeMilliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
                 lastProbeAt = Date()
+                // stop() landed during the probe: its reset state must not be overwritten.
+                if Task.isCancelled { break }
                 // The device may have changed while the probe ran; its answer then says nothing about the new one.
                 if selectedDevice()?.deviceID != device.deviceID { continue }
             } else if let lanState, configuration.lan.enabled, usbAvailability() == .absent {
                 // Nil means USB came back while the LAN was probed; the loop starts over on the USB path.
                 guard let found = await lanCycle(lanState) else { continue }
+                if Task.isCancelled { break }
                 outcome = found
             } else {
                 dialTarget.value = .none
@@ -360,9 +375,24 @@ public actor LinkSupervisor {
     /// The forwarder reports a listener that died after it was bound but cannot rebind itself.
     private func rebindForwarderIfFailed() async {
         let snap = forwarder.snapshot()
-        guard started, snap.phase == .failed else { return }
-        forwarder.stop()
-        _ = try? await forwarder.start(preferredPort: snap.port ?? configuration.forwarderPort)
+        // Idle with `started` set means an earlier rebind failed and left no listener: try again.
+        guard started, snap.phase == .failed || snap.phase == .idle else { return }
+        let wanted = snap.port ?? lastBoundPort ?? configuration.forwarderPort
+        if snap.phase == .failed { forwarder.stop() }
+        // stop() cancels the listener asynchronously, so the old port can be busy for a moment. The helper's proxy
+        // settings and the tunnel point at this exact port, so it is worth waiting for rather than taking the next one.
+        for attempt in 0..<10 {
+            if let bound = try? await forwarder.start(preferredPort: wanted, portAttempts: 1) {
+                lastBoundPort = bound
+                publish()
+                return
+            }
+            if Task.isCancelled || !started { return }
+            try? await Task.sleep(for: .milliseconds(100 * (attempt + 1)))
+        }
+        // The port is not coming back: any free one is better than none. The helper notices the change (its port
+        // ownership check fails) and restores the network.
+        if let bound = try? await forwarder.start(preferredPort: wanted) { lastBoundPort = bound }
         publish()
     }
 
@@ -431,11 +461,14 @@ final class Wakeup: Sendable {
         }
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                // onCancel has already run (and found no waiter) when the task was cancelled before it got here.
+                let cancelled = Task.isCancelled
                 let immediate = state.withLock { s -> Bool in
                     if s.pending {
                         s.pending = false
                         return true
                     }
+                    if cancelled { return true }
                     s.waiter = continuation
                     return false
                 }

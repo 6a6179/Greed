@@ -100,6 +100,8 @@ public protocol ProxyPreferencesSession: AnyObject {
     func lock() throws
     func unlock()
     func services() throws -> [ServiceInfo]
+    /// Is there a service with this id at all? Unlike `services()` it does not depend on the current Location's set.
+    func serviceExists(_ serviceID: String) throws -> Bool
     /// The Proxies protocol's configuration, nil when the service has none.
     func proxies(of serviceID: String) throws -> [String: PlistValue]?
     func setProxies(_ value: [String: PlistValue]?, of serviceID: String) throws
@@ -118,6 +120,8 @@ public protocol JournalStoring: Sendable {
     /// Returns only after the bytes are on stable storage.
     func writeDurably(_ journal: Journal) throws
     func remove() throws
+    /// Moves an unreadable journal aside (keeping the bytes) so it stops counting as pending.
+    func quarantine() throws
 }
 
 public protocol PortOwnership: Sendable {

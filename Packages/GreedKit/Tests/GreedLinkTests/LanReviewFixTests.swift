@@ -86,9 +86,19 @@ extension LinkTests {
         }
 
         @Test func theCachingResolverDoesNotRememberAMiss() async {
-            let cache = CachingInterfaceResolver(base: NoInterfaces())
+            let counting = CountingMiss()
+            let cache = CachingInterfaceResolver(base: counting)
             #expect(await cache.resolve(name: "en9") == nil)
             #expect(await cache.resolve(name: "en9") == nil)
+            #expect(counting.calls.withLock { $0 } == 2, "a miss must reach the base every time")
+        }
+
+        private final class CountingMiss: InterfaceResolver {
+            let calls = Mutex(0)
+            func resolve(name: String) async -> NWInterface? {
+                calls.withLock { $0 += 1 }
+                return nil
+            }
         }
     }
 }

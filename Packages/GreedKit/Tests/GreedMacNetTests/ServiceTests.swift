@@ -397,8 +397,12 @@ extension MacNetTests {
 
             let after = try #require(reply.afterReply)
             after()
-            let tail = Array(rig.log.entries.suffix(2))
-            #expect(tail == ["uninstall.removeFiles", "cmd /bin/launchctl bootout system/app.greed.helper"])
+            // The bootout runs off the service queue (it can wait for this very process), so it arrives a moment later.
+            let bootout = "cmd /bin/launchctl bootout system/app.greed.helper"
+            #expect(waitUntil { rig.log.entries.contains(bootout) })
+            let entries = rig.log.entries
+            let files = try #require(entries.firstIndex(of: "uninstall.removeFiles"))
+            #expect(files < (entries.firstIndex(of: bootout) ?? -1), "files go first, then the bootout")
         }
 
         // MARK: restore record

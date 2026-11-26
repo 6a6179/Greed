@@ -51,15 +51,18 @@ public struct RealHelperUninstaller: HelperUninstalling {
 
     public func removeInstalledFiles() throws -> [String] {
         var removed: [String] = []
+        var failed: [String] = []
+        // One stubborn file must not leave the others behind.
         for file in files {
             if unlink(file) == 0 {
                 removed.append(file)
             } else if errno != ENOENT {
-                throw BackendError("could not remove \(file): errno \(errno)")
+                failed.append("\(file): errno \(errno)")
             }
         }
         // Only succeeds when empty, which is what we want.
         if let directory { rmdir(directory) }
+        if !failed.isEmpty { throw BackendError("could not remove \(failed.joined(separator: ", "))") }
         return removed
     }
 }

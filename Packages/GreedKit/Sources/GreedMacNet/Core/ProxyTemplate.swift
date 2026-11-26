@@ -51,7 +51,9 @@ public enum ProxyTemplate {
     public static func decide(current: [String: PlistValue]?, entry: JournalEntry) -> RestoreDecision {
         if current == entry.applied { return .unchanged }
         if current == entry.original { return .alreadyOriginal }
-        if let current, ownedKeys.allSatisfy({ current[$0] == entry.applied[$0] }) { return .onlyOtherKeysChanged }
+        // The bypass list is a place other tools and the user add entries without turning anything of Greed's off. The
+        // enable flags and the proxy address are what must still be Greed's for a restore to be safe.
+        if let current, ownedKeys.allSatisfy({ $0 == "ExceptionsList" || current[$0] == entry.applied[$0] }) { return .onlyOtherKeysChanged }
         return .userEdited
     }
 
@@ -63,6 +65,8 @@ public enum ProxyTemplate {
         case .onlyOtherKeysChanged:
             var value = current ?? [:]
             for key in ownedKeys {
+                // A bypass list someone else edited stays as it is.
+                if key == "ExceptionsList", value[key] != entry.applied[key] { continue }
                 if let originalValue = entry.original?[key] { value[key] = originalValue } else { value[key] = nil }
             }
             return value

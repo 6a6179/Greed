@@ -5,7 +5,15 @@ Greed is a proxy server that runs on an iPhone, plus a Mac menu bar app that for
 Two parts:
 
 - **iOS app** (`App/iOS`): a SOCKS4/4a/5 and HTTP proxy on port 41080 (SOCKS5 CONNECT, HTTP CONNECT, plain HTTP, and a small JSON control API under `/greed/v1/`), with keepalive layers so iOS keeps it running in the background.
-- **Mac app** (`App/macOS`): a menu bar app that listens on `127.0.0.1:47080` and relays to the phone through `usbmuxd`. No admin rights, no system changes. Point a browser or `ALL_PROXY=socks5h://127.0.0.1:47080` at it.
+- **Mac app** (`App/macOS`): a menu bar app that listens on `127.0.0.1:47080` and relays to the phone through `usbmuxd`, or, as a fallback when the cable is out, over a token-authenticated LAN leg (the phone refuses it until you turn LAN access on in its Security tab). It has four modes:
+  - **Off.**
+  - **Direct (SOCKS proxy):** only the listener. No admin rights, no system changes. Point a browser or `ALL_PROXY=socks5h://127.0.0.1:47080` at it.
+  - **System proxy:** sets the HTTP, HTTPS and SOCKS proxy of the network services that are enabled when you turn it on. A service that appears later (a USB Ethernet adapter, a new Wi-Fi service) is not covered and goes out direct.
+  - **Full tunnel:** a utun interface, routes and a fake primary service, run by the bundled `greed-tun` engine (built from the pinned `hev-socks5-tunnel` submodule).
+
+  The last two need a **root helper**. Installing it (from the app's helper window, or `sudo sh scripts/install-helper.sh`) puts `greedd` in `/Library/PrivilegedHelperTools`, a LaunchDaemon plist in `/Library/LaunchDaemons`, a config in `/Library/Application Support/Greed`, and writes its socket and log under `/var/run` and `/var/log`. The helper restores your network settings when the app goes away, but **deleting Greed.app does not remove it: the root daemon stays behind** until you uninstall it from the app, or run `sudo sh scripts/uninstall-helper.sh`.
+
+  The LAN leg is not encrypted and the Mac does not verify the phone on it; use it only on a network you trust.
 
 All real code lives in the Swift package `Packages/GreedKit`; the two apps are thin shells. `greedctl` (in the package) is a command line tool for tests and probes.
 
@@ -13,6 +21,8 @@ All real code lives in the Swift package `Packages/GreedKit`; the two apps are t
 
 Early. The pieces build and are unit-tested on a Mac. What has **not** been verified yet:
 
+- Anything privileged. The helper, the tunnel and the system-proxy code have only run against recording fakes and in `greedd --dry-run`; none of it has run as root against a real network configuration.
+- CI. The workflow file has never run on GitHub.
 - Anything on a real iPhone: background survival, how long iOS keeps the proxy alive, how it behaves on a locked phone.
 - Carrier behaviour. Whether your carrier meters or throttles traffic that reaches it this way is unknown until measured. Check your own plan.
 - Re-signing: that a given signing service keeps `UIBackgroundModes` and the usage strings. `scripts/inspect-signed-ipa.sh` exists to check that.
@@ -23,7 +33,7 @@ There is no licence file yet because none has been chosen. Until one is added, t
 
 ## Requirements
 
-macOS with Xcode 26.5 selected, [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46.0 or newer (`brew install xcodegen`). Nothing else: the package has no third-party dependencies. `xcbeautify` is used for prettier output if it happens to be installed.
+macOS with Xcode 26.5 selected, [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.46.0 or newer (`brew install xcodegen`). The Swift package has no third-party dependencies. The Mac tunnel engine does: `Vendor/hev-socks5-tunnel` is a git submodule with nested submodules of its own, so clone with `git clone --recurse-submodules` (or run `git submodule update --init --recursive` in an existing clone). Without it `make mac` and `make engine-test` stop with that instruction. `xcbeautify` is used for prettier output if it happens to be installed.
 
 ## Build
 
@@ -32,6 +42,9 @@ make gen      # generate Greed.xcodeproj from project.yml (not committed)
 make test     # swift test for Packages/GreedKit (macOS)
 make ios-test # the iOS-only phone tests (PhoneController, keepalive layers) in the simulator
 make ipa      # build/out/Greed-<version>-unsigned.ipa, then lint it
+make mac-test # the Mac app's own unit tests (Xcode project)
+make hev      # build the greed-tun tunnel engine from the submodule
+make engine-test # the engine's own tests (builds it first)
 make mac      # build/out/Greed-<version>-macOS-arm64.zip (ad-hoc signed)
 make smoke    # simulator end-to-end check, see below
 make clean
@@ -66,7 +79,7 @@ An ad-hoc signature changes with every build, so macOS may ask for privacy permi
 
 ### Simulator smoke test
 
-`make smoke` builds Debug for an iPhone simulator, launches it with `-greed.autostart YES -greed.smoke YES`, waits for the control API on `127.0.0.1:41080`, then fetches a file from a throwaway loopback web server through the proxy as SOCKS5 (with and without remote name resolution), SOCKS4, SOCKS4a, HTTP CONNECT and plain absolute-form HTTP, plus eight in parallel. It saves `build/out/smoke.png`. It needs the real phone app, and fails with a clear message against the placeholder shell. `GREED_SIM_DEVICE` picks the simulator by name.
+`make smoke` builds Debug for an iPhone simulator, launches it with `-greed.autostart YES -greed.smoke YES`, waits for the control API on `127.0.0.1:41080`, then fetches a file from a throwaway loopback web server through the proxy as SOCKS5 (with and without remote name resolution), SOCKS4, SOCKS4a, HTTP CONNECT and plain absolute-form HTTP, plus eight in parallel. It saves `build/out/smoke.png`. It needs the real phone app. `GREED_SIM_DEVICE` picks the simulator by name.
 
 ## Device tests
 
@@ -76,9 +89,26 @@ What to run on a real phone, and how to read the results: [docs/DEVICE-TESTS.md]
 
 ```
 project.yml            XcodeGen spec; Info.plist files are generated from it
-Makefile  scripts/     build, lint, inspect, smoke, icon generator
+Makefile  scripts/     build, lint, inspect, smoke, install and restore, icon generator
+Mac/                   the greed-tun engine wrapper (C), its config template and its test harness
+Vendor/                hev-socks5-tunnel (git submodule)
 .github/workflows/     CI
 App/iOS  App/macOS     SwiftUI shells and asset catalogs (icons come from scripts/make-icons.swift)
 Packages/GreedKit/     protocol, support, proxy engine, phone kit, Mac link, greedctl, tests
-docs/                  device test procedure
+docs/                  device test procedure, decision table
 ```
+
+## If your network is broken
+
+If Greed's system proxy or tunnel is left on after a crash, try these in order. Each is safe to run when there is nothing to fix:
+
+```sh
+Packages/GreedKit/.build/release/greedctl helper restore   # needs: (cd Packages/GreedKit && swift build -c release --product greedctl)
+sh scripts/greed-restore.sh --check                        # lists what it would change, needs no sudo
+sudo sh scripts/greed-restore.sh                           # switches Greed's proxies off with plain networksetup
+sudo sh scripts/uninstall-helper.sh                        # restores, then removes the helper (--force if the restore keeps failing)
+```
+
+Or open System Settings, Network, your service, Details, Proxies, and switch the proxies off by hand.
+
+The full tunnel is built so that its state (the utun interface, its routes and the temporary service keys) only lives as long as the helper process, so a reboot should clear it. That is the design; it has not been tested on a real install yet. System proxy settings are saved preferences and do survive a reboot, which is what the commands above are for.

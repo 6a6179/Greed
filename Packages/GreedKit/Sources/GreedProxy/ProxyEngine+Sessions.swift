@@ -25,6 +25,10 @@ final class Session {
     var dial: (any DialHandle)?
     var relay: Relay?
     var drained = 0
+    /// A name on an IPv6-only path whose NAT64 prefix is not known (discovery failed, was skipped or lost a race).
+    var nat64Unknown = false
+    /// The prefix discovery delivered for this session, even if the resolver did not remember it.
+    var deliveredPrefix: NAT64Prefix?
 
     init(id: Int, client: NWConnection, peer: GreedProtocol.IPAddress, peerClass: PeerClass, needsChallenge: Bool, refusing: RefusalReason?) {
         self.id = id
@@ -293,9 +297,11 @@ extension ProxyEngine {
     // MARK: Proxy requests
 
     /// The guard in force for a target, honouring the test-only port exemption.
-    func guardVerdict(port: UInt16, _ check: (TargetGuard) -> TargetGuard.Verdict) -> TargetGuard.Verdict {
+    func guardVerdict(port: UInt16, session: Session? = nil, _ check: (TargetGuard) -> TargetGuard.Verdict) -> TargetGuard.Verdict {
         guard let config, !testing.guardExemptPorts.contains(port) else { return .allow }
-        let guardian = TargetGuard(enabled: config.security.targetGuardEnabled, nat64Prefixes: nat64.learnedPrefixes)
+        var prefixes = nat64.learnedPrefixes
+        if let delivered = session?.deliveredPrefix, !prefixes.contains(delivered) { prefixes.append(delivered) }
+        let guardian = TargetGuard(enabled: config.security.targetGuardEnabled, nat64Prefixes: prefixes, suspectUnknownNAT64: session?.nat64Unknown ?? false)
         return check(guardian)
     }
 
@@ -314,13 +320,25 @@ extension ProxyEngine {
         s.deadline = Self.now() + Self.nanos(limits.connectTimeout + 1)
         // A name may resolve to a NAT64-synthesised private address. The post-connect guard can only recognise that
         // with the carrier's prefix in hand, so a name waits for discovery (cached after the first answer).
-        if case .domain = request.target.host, let index = cellular.interfaceIndex, !cellular.status.supportsIPv4 {
-            let id = s.id
-            nat64.prefix(key: cellular.status.interfaceName ?? "cellular", interfaceIndex: index) { [weak self] _ in
-                guard let engine = self else { return }
-                engine.queue.async { engine.assumeIsolated { $0.planDial(id) } }
+        if case .domain = request.target.host, !cellular.status.supportsIPv4 {
+            // Until a prefix is in hand the post-connect guard cannot see through a carrier synthesis.
+            s.nat64Unknown = true
+            if let index = cellular.interfaceIndex {
+                let id = s.id
+                nat64.prefix(key: cellular.status.interfaceName ?? "cellular", interfaceIndex: index) { [weak self] prefix in
+                    guard let engine = self else { return }
+                    engine.queue.async {
+                        engine.assumeIsolated { engine in
+                            if let session = engine.sessions[id] {
+                                session.deliveredPrefix = prefix
+                                session.nat64Unknown = prefix == nil
+                            }
+                            engine.planDial(id)
+                        }
+                    }
+                }
+                return
             }
-            return
         }
         planDial(s.id)
     }
@@ -376,6 +394,8 @@ extension ProxyEngine {
 
     private func startDial(_ id: Int, synthesized: [GreedProtocol.IPv6Address]) {
         guard let s = sessions[id], s.phase == .preparing, let request = s.request, let config else { return }
+        // Discovery and synthesis waits are not part of the dial's own budget.
+        s.deadline = Self.now() + Self.nanos(limits.connectTimeout + 1)
         var attempts = DialPlanner.attempts(for: request.target, synthesized: synthesized)
         // Synthesised addresses of a private literal never reach here, but a learned prefix could still embed one.
         attempts.removeAll { attempt in
@@ -408,7 +428,7 @@ extension ProxyEngine {
 
         case .connected(let upstream, let info):
             // Before any success reply or payload byte: where did the name really resolve to?
-            let remoteVerdict: TargetGuard.Verdict = guardVerdict(port: request.target.port) { guardian in
+            let remoteVerdict: TargetGuard.Verdict = guardVerdict(port: request.target.port, session: s) { guardian in
                 guard guardian.enabled else { return .allow }
                 guard let remote = info.remoteAddress else { return .deny(.localName) }
                 return guardian.evaluate(address: remote)

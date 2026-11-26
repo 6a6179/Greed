@@ -59,7 +59,14 @@ struct AuditAndWarningTests {
         #expect(kinds(i).contains(.egressNotPinned))
         i.lab = .deviceDefault
         i.lab.verifyCellularOnReady = false
-        #expect(kinds(i).contains(.egressNotPinned))
+        #expect(!kinds(i).contains(.egressNotPinned), "still pinned: the interface requirement is on every connection")
+        #expect(kinds(i).contains(.verifyOff))
+        #expect(PhoneWarningBuilder.build(i).first { $0.kind == .verifyOff }?.severity == .info)
+        i.lab = .deviceDefault
+        i.lab.egressPolicy = .wifiProhibited
+        let wifi = PhoneWarningBuilder.build(i).first { $0.kind == .egressNotPinned }
+        #expect(wifi?.severity == .warning)
+        #expect(wifi?.message.contains("may leave over Wi-Fi") == false)
         i.lab = .deviceDefault
         #expect(!kinds(i).contains(.egressNotPinned))
         i.lab.egressPolicy = .systemDefault

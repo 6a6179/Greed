@@ -389,7 +389,12 @@ public final class PhoneController {
             if Task.isCancelled { return }
             ingest(snapshot)
             deadMan.beat(now: MonotonicClock.continuousSeconds())
-            if beats % 5 == 0 { hotspotActive = await Self.sampleHotspot() }
+            if beats % 5 == 0 {
+                let sampled = await Self.sampleHotspot()
+                // stop() landed during the sample and already cleared the state; a stale value must not come back.
+                if Task.isCancelled { return }
+                hotspotActive = sampled
+            }
             beats += 1
             keepalive.location.refreshLastUpdate()
             pushStatus()

@@ -62,6 +62,10 @@ if [ -x "$HELPER" ]; then
     run "$HELPER" --restore-and-exit
   elif "$HELPER" --restore-and-exit; then
     say "network state restored"
+  elif [ "$?" -eq 3 ]; then
+    # Exit 3: finished, but some services were changed after Greed wrote them and were left alone.
+    say "WARNING: some network services were left as you changed them and may still point at Greed's proxy."
+    say "WARNING: check System Settings > Network > Proxies, or run scripts/greed-restore.sh <port>"
   elif [ "$FORCE" -eq 1 ]; then
     say "restore failed; continuing because of --force"
   else

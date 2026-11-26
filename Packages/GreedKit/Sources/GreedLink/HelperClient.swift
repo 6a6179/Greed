@@ -104,6 +104,8 @@ public final class HelperClient: @unchecked Sendable {
         try await onIO { [self] in
             guard fd < 0 else { throw HelperClientError.protocolViolation("already connected") }
             try openSocket()
+            // A failed hello is reported by the throw; a connectionLost event on top of it would be a second signal.
+            lostReported = true
             do {
                 let result = try request(.hello(clientVersion: clientVersion), timeout: pingTimeout)
                 guard let version = result.helperVersion, let state = result.state else {
@@ -132,11 +134,11 @@ public final class HelperClient: @unchecked Sendable {
 
     /// Callable from any thread, also while a request is blocked: the blocked read sees the hang-up and returns.
     private func abort() {
-        let value = abortFD.withLock { fd -> Int32 in
-            defer { fd = -1 }
-            return fd
+        // Under the lock: closeSocket() clears the number before it closes the descriptor, so this cannot hit a reused one.
+        abortFD.withLock { fd in
+            if fd >= 0 { shutdown(fd, SHUT_RDWR) }
+            fd = -1
         }
-        if value >= 0 { shutdown(value, SHUT_RDWR) }
     }
 
     // MARK: Verbs
@@ -168,9 +170,11 @@ public final class HelperClient: @unchecked Sendable {
     public func restore() async throws -> HelperResult { try await send(.restore) }
 
     /// The helper restores, replies, closes this connection and removes itself.
-    public func uninstall() async throws {
-        _ = try await send(.uninstall)
+    @discardableResult
+    public func uninstall() async throws -> HelperResult {
+        let result = try await send(.uninstall)
         close()
+        return result
     }
 
     /// Sends one request. Errors from the helper are thrown as `.helper`.
@@ -277,7 +281,8 @@ public final class HelperClient: @unchecked Sendable {
                 // A helper that refuses a client (busy, unauthorized) says so and hangs up before our request lands.
                 // The refusal is still waiting to be read; report it instead of a broken pipe.
                 if let reply = try? readFrame(timeout: 0.5), let response = try? HelperResponse.decode(reply), let body = response.error {
-                    closeSocket()
+                    // The helper hung up on us: that ends the session as surely as an EOF would, so the app must hear it.
+                    lost("the helper refused the request and hung up: \(body.message)")
                     throw HelperClientError.helper(body)
                 }
                 throw error

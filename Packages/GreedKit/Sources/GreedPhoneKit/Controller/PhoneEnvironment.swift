@@ -48,9 +48,12 @@ public struct PhoneEnvironment {
         #else
         let simulator = false
         #endif
+        let launch = LaunchOptions(arguments: arguments)
+        // A smoke launch clears the resume marker; on the app's real defaults that would erase a genuine one.
+        let defaults = launch.smoke ? (UserDefaults(suiteName: "app.greed.smoke") ?? .standard) : UserDefaults.standard
         return PhoneEnvironment(
-            launch: LaunchOptions(arguments: arguments),
-            defaults: .standard,
+            launch: launch,
+            defaults: defaults,
             pairingDirectory: PairingStore.defaultDirectory(),
             logDirectory: documents.appendingPathComponent("Greed/logs", isDirectory: true),
             isSimulator: simulator,

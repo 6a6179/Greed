@@ -13,7 +13,7 @@ public enum FailPolicy {
 
     public static let table: [Entry] = [
         Entry(mode: .tunnel, event: .phoneUnavailable, behaviour: .failsClosed,
-              text: "Traffic stops until the phone is back (kill switch). Disconnect restores your normal network."),
+              text: "Traffic stops until the phone is back (kill switch). Turning Greed off restores your normal network."),
         Entry(mode: .tunnel, event: .appQuit, behaviour: .failsOpen,
               text: "The tunnel is torn down and your normal network is used."),
         Entry(mode: .tunnel, event: .appCrash, behaviour: .failsOpen,
@@ -23,7 +23,7 @@ public enum FailPolicy {
         Entry(mode: .tunnel, event: .macSleep, behaviour: .unchanged,
               text: "The tunnel stays up and the link is re-checked on wake."),
         Entry(mode: .proxy, event: .phoneUnavailable, behaviour: .failsClosed,
-              text: "Proxied apps fail until the phone is back. Settings stay; Disconnect restores them."),
+              text: "Proxied apps fail until the phone is back. Settings stay; turning Greed off restores them."),
         Entry(mode: .proxy, event: .appQuit, behaviour: .failsOpen,
               text: "Your original proxy settings are put back."),
         Entry(mode: .proxy, event: .appCrash, behaviour: .failsOpen,

@@ -33,8 +33,8 @@ extension AppModel {
         // The helper keeps the record on disk until the next mode starts, so it would come back at every launch.
         let defaults = UserDefaults.standard
         guard defaults.string(forKey: Self.shownRestoreKey) != record.at else { return }
+        post(NoticeFactory.restoredByHelper(record, mode: record.report.tunnelTornDown ? .fullTunnel : .systemProxy))
         defaults.set(record.at, forKey: Self.shownRestoreKey)
-        post(NoticeFactory.restoredByHelper(record, mode: .systemProxy))
     }
 
     static let shownRestoreKey = "greed.lastShownRestoreAt"
@@ -123,13 +123,13 @@ extension AppModel {
                 // A running helper removes itself over its own socket: no password needed.
                 await disconnectHelper()
                 switch await uninstallThroughHelper() {
-                case .removed:
-                    finishOperation(plan, ok: true, detail: "The helper removed itself.")
+                case .removed(let leftAlone):
+                    finishOperation(plan, ok: true, detail: "The helper removed itself.", leftAlone: leftAlone)
                     return
                 case .refused(let why):
                     // The helper is up and would not delete the only record of the original proxy settings. Asking for a
                     // password to run the script would not change that, so stop and say why.
-                    helperOperation = .failed("The helper said: \(why). Close System Settings and try again, or restore them with scripts/greed-restore.sh.")
+                    helperOperation = .failed("The helper said: \(why). Close System Settings and try again, or restore them with scripts/greed-restore.sh. If the saved settings are damaged, run sudo sh scripts/uninstall-helper.sh --force in Terminal.")
                     return
                 case .unreachable:
                     break
@@ -152,7 +152,8 @@ extension AppModel {
     }
 
     private enum SelfUninstall {
-        case removed
+        /// `leftAlone` names services whose proxy settings were changed after Greed wrote them and so were not touched.
+        case removed(leftAlone: [String])
         /// No helper answered; fall back to the script.
         case unreachable
         /// The helper answered and declined (its restore did not finish).
@@ -175,8 +176,8 @@ extension AppModel {
                 return .unreachable
             }
             do {
-                try await remover.uninstall()
-                return .removed
+                let result = try await remover.uninstall()
+                return .removed(leftAlone: result.restore?.proxyLeftAlone.map(\.name) ?? [])
             } catch HelperClientError.helper(let body) {
                 return .refused(body.message)
             } catch {
@@ -185,14 +186,21 @@ extension AppModel {
         }
     }
 
-    private func finishOperation(_ plan: HelperPlan, ok: Bool, detail: String) {
+    private func finishOperation(_ plan: HelperPlan, ok: Bool, detail: String, leftAlone: [String] = []) {
         // Detection reads files the daemon removes or writes a moment after the script returns.
         Task {
             try? await Task.sleep(for: .milliseconds(500))
             redetectHelper()
-            helperOperation = ok
-                ? .finished(plan.kind == .uninstall ? "The helper is removed." : "The helper is installed. \(detail)")
-                : .failed(detail.isEmpty ? "The script failed." : detail)
+            if ok, plan.kind == .uninstall, case .installed = helperSetup {
+                // The helper said it was removing itself, but its files are still there.
+                helperOperation = .failed("The helper reported success but its files are still installed. Run sudo sh scripts/uninstall-helper.sh in Terminal.")
+            } else if ok, plan.kind == .uninstall, !leftAlone.isEmpty {
+                helperOperation = .finished("The helper is removed, but Greed left the proxy settings of \(leftAlone.joined(separator: ", ")) alone because they were changed after Greed set them. They may still point at a port nobody serves. Check System Settings, Network, Proxies, or run scripts/greed-restore.sh.")
+            } else {
+                helperOperation = ok
+                    ? .finished(plan.kind == .uninstall ? "The helper is removed." : "The helper is installed. \(detail)")
+                    : .failed(detail.isEmpty ? "The script failed." : detail)
+            }
             helperCompatible = true
             dumpIfChanged()
         }

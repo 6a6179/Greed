@@ -321,10 +321,18 @@ public final class FakeProxyPreferences: ProxyPreferencesOpening, @unchecked Sen
     /// The stored (committed) Proxies dictionary; tests edit it to play the user.
     public func committed(_ id: String) -> [String: PlistValue]? { state.with { $0.committed[id] } }
     public func setCommitted(_ id: String, _ value: [String: PlistValue]?) { state.with { $0.committed[id] = value } }
+    /// Deletes a service outright: gone from the set and from the stored configuration.
+    public func deleteService(_ id: String) { state.with { $0.services.removeAll { $0.id == id }; $0.committed[id] = nil } }
     public var commitCount: Int { state.with { $0.commits } }
     /// The next `times` locks fail, whoever asks.
     public func failNextLock(times: Int = 1) { state.with { $0.failLock = times } }
     public func failNextCommit() { state.with { $0.failCommit = true } }
+    fileprivate let lockGrace = Guarded<Int>(0)
+    /// The next `successes` locks work, then the following `times` fail.
+    public func failLock(afterSuccesses successes: Int, times: Int = 1) {
+        lockGrace.with { $0 = successes }
+        state.with { $0.failLock = times }
+    }
 
     public func open() throws -> any ProxyPreferencesSession {
         log.record("prefs.open")
@@ -344,10 +352,16 @@ final class FakeProxySession: ProxyPreferencesSession {
 
     func lock() throws {
         owner.log.record("prefs.lock")
-        try owner.state.with { s in
-            if s.failLock > 0 {
-                s.failLock -= 1
-                throw BackendError("SCPreferencesLock failed")
+        let spared = owner.lockGrace.with { g -> Bool in
+            if g > 0 { g -= 1; return true }
+            return false
+        }
+        if !spared {
+            try owner.state.with { s in
+                if s.failLock > 0 {
+                    s.failLock -= 1
+                    throw BackendError("SCPreferencesLock failed")
+                }
             }
         }
         locked = true
@@ -362,6 +376,10 @@ final class FakeProxySession: ProxyPreferencesSession {
     func services() throws -> [ServiceInfo] {
         owner.log.record("prefs.services")
         return owner.state.with { $0.services }
+    }
+
+    func serviceExists(_ serviceID: String) throws -> Bool {
+        owner.state.with { s in s.services.contains { $0.id == serviceID } || s.committed[serviceID] != nil }
     }
 
     func proxies(of serviceID: String) throws -> [String: PlistValue]? {
@@ -393,7 +411,7 @@ final class FakeProxySession: ProxyPreferencesSession {
 
 public final class FakeJournalStore: JournalStoring, @unchecked Sendable {
     private let log: OperationLog
-    private let state = Guarded<(journal: Journal?, unreadable: Bool, failWrite: Bool)>((nil, false, false))
+    private let state = Guarded<(journal: Journal?, unreadable: Bool, failWrite: Bool, quarantined: Bool)>((nil, false, false, false))
 
     public init(log: OperationLog) { self.log = log }
 
@@ -405,7 +423,7 @@ public final class FakeJournalStore: JournalStoring, @unchecked Sendable {
     public func load() throws -> Journal? {
         log.record("journal.load")
         return try state.with { s in
-            if s.unreadable { throw BackendError("journal is corrupt") }
+            if s.unreadable { throw JournalUnreadable("journal is corrupt") }
             return s.journal
         }
     }
@@ -428,6 +446,13 @@ public final class FakeJournalStore: JournalStoring, @unchecked Sendable {
     public func remove() throws {
         log.record("journal.remove")
         state.with { $0.journal = nil; $0.unreadable = false }
+    }
+
+    public var quarantined: Bool { state.with { $0.quarantined } }
+
+    public func quarantine() throws {
+        log.record("journal.quarantine")
+        state.with { $0.journal = nil; $0.unreadable = false; $0.quarantined = true }
     }
 }
 

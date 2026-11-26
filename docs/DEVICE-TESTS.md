@@ -8,7 +8,7 @@ What this settles, in order of importance:
 2. **T2**: does a USB link from the Mac to a port inside the app work on your iOS version.
 3. Everything else: NAT64, the cellular pin, keeping the app alive with the screen locked, load, the hotspot case.
 
-Nothing here has been run on a real phone yet. Treat the thresholds as the plan's first guess and the failure notes as hypotheses to check, not as verdicts.
+Nothing here has been run on a real phone yet, and nothing in Part 2 has run with real root privileges. Treat the thresholds as the plan's first guess and the failure notes as hypotheses to check, not as verdicts.
 
 Terms used below: **the app** is Greed on the iPhone, **the forwarder** is the Mac side listening on `127.0.0.1:47080`, and **`greedctl`** is the command line tool in this repository.
 
@@ -29,16 +29,16 @@ Do these once, in this order.
 
 **Mac**
 
-- [ ] You are in the repository and the tool is built:
+- [ ] Open a Terminal in the repository root (the folder with `Makefile`) and build the tool there. Every command in this document that says `scripts/...` is run from that folder, so each new Terminal window starts with a `cd` to it. The parentheses keep this shell in the root:
 
 ```bash
-cd Packages/GreedKit && swift build -c release --product greedctl
+(cd Packages/GreedKit && swift build -c release --product greedctl)
 ```
 
 - [ ] Give the binary a short name for this Terminal window. Every later command uses it:
 
 ```bash
-export GC="$PWD/.build/release/greedctl"
+export GC="$PWD/Packages/GreedKit/.build/release/greedctl"
 ```
 
 - [ ] The phone is plugged in, unlocked, and you tapped Trust. This lists it without printing the serial number:
@@ -49,10 +49,10 @@ export GC="$PWD/.build/release/greedctl"
 
 Expect `devices: 1`. With `none attached`, fix the cable and the Trust prompt before anything else.
 
-- [ ] Start the forwarder in a **second** Terminal window and leave it running. It prints the phone state every time it changes:
+- [ ] Start the forwarder in a **second** Terminal window (`cd` to the repository root first) and leave it running. It prints the phone state every time it changes:
 
 ```bash
-cd Packages/GreedKit && .build/release/greedctl forward
+Packages/GreedKit/.build/release/greedctl forward
 ```
 
 Wait for `ready`. The words you may see, and what to do:
@@ -463,6 +463,8 @@ scutil --proxy
 curl -sS --max-time 20 https://example.com/ -o /dev/null -w '%{http_code}\n'
 ```
 
+System proxy mode is written once, to the services that are enabled when you turn it on. A service that appears later (a USB Ethernet adapter you plug in, a new Wi-Fi service, the phone's own hotspot service) is not given the proxy, and its traffic goes out direct. To see this, plug in a second interface while the proxy is on and run `scutil --proxy`: the new service is not listed. Turn the mode off and on again to cover it.
+
 A `"$GC" helper status` from the second Terminal is expected to say `REFUSED: ... busy`, because the first Terminal holds the helper. That is by design (one client at a time). `scutil --proxy` should show `HTTPProxy : 127.0.0.1`, `HTTPPort : 47080` (or the next free port, which `proxy on` prints), the same for HTTPS and SOCKS, and `ExceptionsList` including `*.corp.example`. `curl` should return 200 and show up in the phone's session count (`"$GC" status`).
 
 Now press Ctrl-C in the first Terminal. It prints `proxy is down: proxy restored on <your services>`. Check:
@@ -559,7 +561,7 @@ After every row:
 
 ### T14. LAN and hotspot (Mac side)
 
-This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it, authenticated with a token. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **Authenticated** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
+This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **Authenticated** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
 
 ```bash
 "$GC" lan probe --pair
@@ -630,10 +632,12 @@ sudo sh scripts/greed-restore.sh --check
 sudo sh scripts/uninstall-helper.sh
 ```
 
-`uninstall-helper.sh` restores first, then removes the helper's files. `--check` only lists, it changes nothing.
+`uninstall-helper.sh` restores first, then removes the helper's files. `--check` only lists, it changes nothing. If the restore reports that it left a service alone (you or another tool changed that service's proxy settings after Greed set them), the script says so in a WARNING line and still removes the helper: check System Settings, Network, Proxies by hand. If the helper's saved journal is damaged and the uninstall is refused, `sudo sh scripts/uninstall-helper.sh --force` removes the helper anyway; the damaged journal is kept as `journal.plist.unreadable` under `/Library/Application Support/Greed`, so look at Network, Proxies afterwards.
 
 
 ## What to keep
+
+Write each test's result in [docs/DECISIONS.md](DECISIONS.md), the decision table (one row per test, T0 to T14, and the risks R1 to R5 the plan named). The files below are the evidence behind those rows.
 
 Keep these files together and attach them to any bug report: `greed-baseline.json`, the output of every `kill -9` row, `selftest-T1.json`, `greed-log-T1.jsonl`, every `soak-*.jsonl`, `survey-hotspot-*.json`, the Terminal output of each probe (add `--json` to any probe to get it machine-readable), and a one-line note for each test saying pass or fail with the carrier, iOS version, signal and the phone's location. A log export from the phone at the end:
 

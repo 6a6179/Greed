@@ -24,7 +24,9 @@ fi
 export GREED_VERSION GREED_BUILD GREED_SHA
 
 # Override-able so parallel experiments do not share derived data; the default is what CI and `make` use.
+# shellcheck disable=SC2034  # both are read by the scripts that source this file
 DD="${GREED_DD:-build/DerivedData}"
+# shellcheck disable=SC2034
 OUT=build/out
 
 die() { echo "error: $*" >&2; exit 1; }

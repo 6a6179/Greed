@@ -3,7 +3,7 @@ import GreedProtocol
 public struct PhoneWarning: Sendable, Equatable, Identifiable {
     public enum Kind: String, Sendable, CaseIterable {
         case cellularDenied, noCellular, hotspotActive, backgroundModeStripped, locationDenied, listenerFailed
-        case lowPowerMode, signingExpiring, suspended, engine, egressNotPinned
+        case lowPowerMode, signingExpiring, suspended, engine, egressNotPinned, verifyOff
     }
 
     public enum Severity: String, Sendable { case info, warning, critical }
@@ -55,9 +55,21 @@ public enum PhoneWarningBuilder {
             }
         }
         // Lab changes are stored, so a test run can leave the phone proxying over Wi-Fi after Lab mode is switched off.
-        if !i.isSimulator, !i.smoke, !(needsCellular && i.lab.verifyCellularOnReady) {
-            out.append(PhoneWarning(kind: .egressNotPinned, severity: .critical,
-                message: "Traffic is not pinned to cellular (Lab setting). It may leave over Wi-Fi or the hotspot. Reset it in the Lab tab."))
+        if !i.isSimulator, !i.smoke {
+            switch i.lab.egressPolicy {
+            case .systemDefault:
+                out.append(PhoneWarning(kind: .egressNotPinned, severity: .critical,
+                    message: "Traffic is not pinned to cellular (Lab setting). It may leave over Wi-Fi or the hotspot. Reset it in the Lab tab."))
+            case .wifiProhibited:
+                out.append(PhoneWarning(kind: .egressNotPinned, severity: .warning,
+                    message: "Wi-Fi is blocked for Greed's connections, but nothing requires them to use cellular (Lab setting). Reset it in the Lab tab."))
+            case .cellularRequired, .cellularInterface:
+                // Still pinned: the interface requirement is on every connection. Only the extra check is off.
+                if !i.lab.verifyCellularOnReady {
+                    out.append(PhoneWarning(kind: .verifyOff, severity: .info,
+                        message: "The check that a connection really left over cellular is off (Lab setting). Connections are still pinned to cellular."))
+                }
+            }
         }
         if i.hotspotActive {
             out.append(PhoneWarning(kind: .hotspotActive, severity: .warning,

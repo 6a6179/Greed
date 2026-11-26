@@ -148,7 +148,7 @@ extension MacNetTests {
             let response = rig.send(s, .proxyDisable)
             #expect(response.ok)
             #expect(rig.log.entries == [
-                "journal.load", "prefs.open", "prefs.lock", "prefs.services",
+                "journal.load", "prefs.open", "prefs.lock",
                 "prefs.proxies SVC-WIFI", "prefs.set SVC-WIFI",
                 "prefs.proxies SVC-USB", "prefs.set SVC-USB",
                 "prefs.commit", "prefs.apply", "journal.remove", "prefs.unlock",
@@ -214,7 +214,7 @@ extension MacNetTests {
         @Test func aServiceThatVanishedIsReportedMissing() throws {
             let (rig, s) = try rigWithOriginals()
             _ = try rig.enableProxy(s)
-            rig.fakes.preferences.services = rig.fakes.preferences.services.filter { $0.id != "SVC-USB" }
+            rig.fakes.preferences.deleteService("SVC-USB")
             let report = try #require(rig.send(s, .proxyDisable).result?.restore)
             #expect(report.proxyMissing == [ServiceRef(id: "SVC-USB", name: "USB 10/100/1000 LAN")])
             #expect(report.proxyRestored.map(\.id) == ["SVC-WIFI"])

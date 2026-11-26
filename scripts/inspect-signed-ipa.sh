@@ -4,11 +4,14 @@
 # profile expires and which entitlements were applied, and diffs Info.plist against our unsigned build
 # to catch signers that strip UIBackgroundModes or usage strings. Exits 1 if something Greed needs was lost.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
 [ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo "usage: $0 <re-signed.ipa> [unsigned-reference.ipa]" >&2; exit 2; }
-SIGNED="$1"
-REF="${2:-}"
+# Paths the user typed are relative to where they typed them, so resolve them before moving to the repository root.
+abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }
+SIGNED="$(abspath "$1")"
+REF=""
+[ -z "${2:-}" ] || REF="$(abspath "$2")"
+cd "$(dirname "$0")/.."
 if [ -z "$REF" ]; then
   REF="$(ls -t build/out/*-unsigned.ipa 2>/dev/null | head -n 1 || true)"
 fi

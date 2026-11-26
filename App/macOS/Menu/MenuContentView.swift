@@ -222,7 +222,7 @@ struct MenuContentView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!availability.isAvailable || selected || model.switchingTo != nil)
+            .disabled(!availability.isAvailable || selected || (model.switchingTo != nil && target.needsHelper))
             .foregroundStyle(availability.isAvailable ? Color.primary : Color.secondary)
             .accessibilityValue(selected ? "selected" : availability.reason ?? "")
             if let reason = availability.reason {

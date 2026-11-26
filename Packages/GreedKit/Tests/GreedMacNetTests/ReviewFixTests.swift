@@ -111,18 +111,17 @@ extension MacNetTests {
             #expect(exited.with { $0 } == 1)
         }
 
-        @Test func aConnectingClientCancelsTheRetry() throws {
+        @Test func aPendingRetryStillRunsWhileAClientIsConnectedWithNoMode() throws {
             let rig = Rig(idleExit: 30)
             let s = try rig.session()
             _ = try rig.enableProxy(s)
             rig.fakes.preferences.failNextLock()
             rig.service.disconnect(session: s)
-            let before = rig.log.entries.filter { $0 == "journal.remove" }.count
             let next = try rig.connect()
+            #expect(rig.fakes.journal.stored != nil)
             rig.fakes.clock.advance(by: 10)
-            #expect(rig.log.entries.filter { $0 == "journal.remove" }.count == before, "no restore runs under a live session")
+            #expect(rig.fakes.journal.stored == nil, "no mode is on, so the retry may finish the restore with the client connected")
             rig.service.disconnect(session: next)
-            #expect(rig.fakes.journal.stored == nil, "the next disconnect restores")
         }
 
         // MARK: the restore reason outlives the helper

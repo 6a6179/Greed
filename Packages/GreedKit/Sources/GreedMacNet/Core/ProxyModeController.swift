@@ -27,8 +27,16 @@ public final class ProxyModeController: @unchecked Sendable {
     public func enable(socksPort: UInt16, extraBypass: [String]) throws {
         // A journal that is still here means an earlier restore did not finish. Writing a new one over it would
         // record Greed's own values as the originals.
-        if (try? backends.journal.load()) != nil {
-            _ = try restore()
+        do {
+            if try backends.journal.load() != nil { _ = try restore() }
+        } catch let unreadable as JournalUnreadable {
+            // The live settings may still be Greed's, so they cannot be taken as the user's originals.
+            try quarantineUnreadableJournal(unreadable)
+            throw HelperProtocolError(.backendFailure, "an earlier proxy journal could not be read and was set aside; check Network settings, then try again")
+        } catch let error as HelperProtocolError {
+            throw error
+        } catch {
+            throw HelperProtocolError(.backendFailure, "\(error)")
         }
 
         guard let global = try wrap({ try backends.store.value(forKey: DynamicStoreKeys.globalIPv4) }),
@@ -75,17 +83,26 @@ public final class ProxyModeController: @unchecked Sendable {
     @discardableResult
     public func restore() throws -> ProxyRestoreOutcome {
         var outcome = ProxyRestoreOutcome()
-        guard let journal = try wrap({ try backends.journal.load() }) else { return outcome }
+        let loaded: Journal?
+        do {
+            loaded = try backends.journal.load()
+        } catch let unreadable as JournalUnreadable {
+            try quarantineUnreadableJournal(unreadable)
+            throw HelperProtocolError(.backendFailure, "the saved proxy settings could not be read, so they were set aside (journal.plist.unreadable). Clear Greed's proxy in System Settings, or run scripts/greed-restore.sh")
+        } catch {
+            throw HelperProtocolError(.backendFailure, "\(error)")
+        }
+        guard let journal = loaded else { return outcome }
 
         let session = try wrap { try backends.preferences.open() }
         try wrap { try session.lock() }
         defer { session.unlock() }
 
-        let present = Set(try wrap { try session.services() }.map(\.id))
         var wrote = false
         for entry in journal.entries {
             let ref = ServiceRef(id: entry.serviceID, name: entry.serviceName)
-            guard present.contains(entry.serviceID) else {
+            // Not the current Location's set: a service outside it still carries Greed's settings.
+            guard try wrap({ try session.serviceExists(entry.serviceID) }) else {
                 outcome.missing.append(ref)
                 continue
             }
@@ -110,6 +127,11 @@ public final class ProxyModeController: @unchecked Sendable {
         try wrap { try backends.journal.remove() }
         log("system proxy restored: \(outcome.restored.count) restored, \(outcome.leftAlone.count) left alone, \(outcome.missing.count) missing")
         return outcome
+    }
+
+    private func quarantineUnreadableJournal(_ why: JournalUnreadable) throws {
+        log("journal unreadable (\(why)); moving it aside")
+        try wrap { try backends.journal.quarantine() }
     }
 
     private func wrap<T>(_ body: () throws -> T) throws -> T {

@@ -285,8 +285,11 @@ final class AppModel {
     /// the restart only because the helper sees the same listener come back; to be safe it is taken down first.
     private func restartForwardingForNewSettings() {
         guard isOn else { return }
-        let was = mode
         enqueue {
+            // Decided when it runs, not when it was asked: an Off that ran first must stay off, and a mode switched on
+            // ahead of this must be reported as the one that is taken down.
+            guard self.isOn else { return }
+            let was = self.mode
             await self.shutdown()
             self.startForwarding()
             if was.needsHelper {
@@ -373,7 +376,7 @@ final class AppModel {
 
     private func activate(_ target: Mode, generation: Int) async {
         if isStale(generation) { return }
-        clearTransient(ids: ["mode-failed", "conflict", "verify-failed", "no-primary", "port-not-owned", "busy", "unauthorized", "unavailable", "kill-switch-off", "connection-lost", "restored"])
+        clearTransient(ids: ["previous-mode-removed", "restore-incomplete", "mode-failed", "conflict", "verify-failed", "no-primary", "port-not-owned", "busy", "unauthorized", "unavailable", "kill-switch-off", "connection-lost", "restored"])
         await refreshFacts()
         if let blocked = refuse(target) { post(blocked); return }
 
@@ -408,6 +411,7 @@ final class AppModel {
             return
         }
 
+        let previous = mode
         do {
             if mode.needsHelper, mode != target { _ = try await connected.restore() }
             let result: HelperResult
@@ -421,6 +425,13 @@ final class AppModel {
         } catch {
             let failure = error as? HelperClientError ?? .disconnected("\(error)")
             post(NoticeFactory.failed(failure, mode: target))
+            if previous.needsHelper, previous != target {
+                // Switching takes the old mode down first, so "your network is as it was" does not hold.
+                post(Notice(
+                    id: "previous-mode-removed", severity: .warning, title: "\(previous.title) was switched off",
+                    body: "Switching modes takes the old one down before the new one starts, so the Mac is on Direct now, whatever the kill switch says. Turn \(previous.title) on again if you want it.",
+                    actions: [.retry(previous), .dismiss]))
+            }
             if mode.needsHelper { mode = .direct }
             endHelperSession(connected)
         }
@@ -472,9 +483,24 @@ final class AppModel {
     /// Puts the Mac's network back and hangs up. Always safe: restore is idempotent and EOF restores anyway.
     func disconnectHelper() async {
         guard let current = client else { return }
-        _ = try? await current.restore()
+        let was = mode
+        var problem: String?
+        do {
+            let result = try await current.restore()
+            if let report = result.restore, !report.errors.isEmpty || !report.proxyLeftAlone.isEmpty {
+                problem = NoticeFactory.restoreSummary(RestoreRecord(reason: .requested, at: "", report: report))
+            }
+        } catch {
+            problem = "Greed could not confirm that the helper put the network back (\(error)). The helper keeps trying on its own."
+        }
         endHelperSession(current)
         if mode.needsHelper { mode = .direct }
+        if let problem, was.needsHelper {
+            var actions: [NoticeAction] = [.dismiss]
+            if let command = staleRestoreCommand { actions.insert(.copy(label: "Copy restore command", text: command), at: 0) }
+            post(Notice(id: "restore-incomplete", severity: .warning, title: "\(was.title) may not be fully switched off", body: problem, actions: actions))
+            Task { await refreshFacts() }
+        }
     }
 
     func endHelperSession(_ current: HelperClient) {
@@ -508,16 +534,20 @@ final class AppModel {
             endHelperSession(current)
             if was.needsHelper { mode = .direct }
             post(NoticeFactory.restoredByHelper(record, mode: was))
+            if let record { UserDefaults.standard.set(record.at, forKey: Self.shownRestoreKey) }
         case .helperError(let body):
             post(NoticeFactory.failed(body, mode: mode))
         case .connectionLost(let reason):
             let was = mode
             endHelperSession(current)
             if was.needsHelper { mode = .direct }
+            // During an activation the failed switch reports itself, and Direct has not stopped.
+            if switchingTo != nil, !was.needsHelper { break }
             let path = endpoint.socketPath
             Task {
                 let record = await HelperClient.lastRestore(socketPath: path)
                 post(NoticeFactory.connectionLost(reason, record: record, mode: was))
+                if let record { UserDefaults.standard.set(record.at, forKey: Self.shownRestoreKey) }
             }
         }
         dumpIfChanged()

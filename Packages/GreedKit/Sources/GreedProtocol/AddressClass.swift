@@ -109,10 +109,16 @@ public struct TargetGuard: Sendable, Equatable {
     public var enabled: Bool
     /// Learned carrier prefixes, so a synthesised address that embeds a private IPv4 address is still seen as private.
     public var nat64Prefixes: [NAT64Prefix]
+    /// The path is IPv6-only and no NAT64 prefix is known, so a global-looking IPv6 address may still be a carrier
+    /// synthesis of a private IPv4 one. Fail closed: refuse one whose low 32 bits are an address no one may be sent to.
+    /// 0.0.0.0/8 is not on the list, because small interface identifiers (`...::200e`) are everywhere in native space.
+    /// A random native address trips the rule about one time in a hundred; that is the price of failing closed.
+    public var suspectUnknownNAT64: Bool
 
-    public init(enabled: Bool = true, nat64Prefixes: [NAT64Prefix] = []) {
+    public init(enabled: Bool = true, nat64Prefixes: [NAT64Prefix] = [], suspectUnknownNAT64: Bool = false) {
         self.enabled = enabled
         self.nat64Prefixes = nat64Prefixes
+        self.suspectUnknownNAT64 = suspectUnknownNAT64
     }
 
     public func evaluate(_ target: Target) -> Verdict {
@@ -125,7 +131,15 @@ public struct TargetGuard: Sendable, Equatable {
     public func evaluate(address: IPAddress) -> Verdict {
         guard enabled else { return .allow }
         let cls = AddressClass.classify(address, nat64Prefixes: nat64Prefixes)
-        return cls.isRefusedAsTarget ? .deny(.addressClass(cls)) : .allow
+        if cls.isRefusedAsTarget { return .deny(.addressClass(cls)) }
+        if suspectUnknownNAT64, case .v6(let v6) = address, cls == .global, let tail = IPv4Address(bytes: v6.bytes[12..<16]) {
+            switch AddressClass.classify(tail) {
+            case let inner where [.loopback, .privateUse, .linkLocal, .sharedAddressSpace, .benchmarking].contains(inner):
+                return .deny(.addressClass(inner))
+            default: break
+            }
+        }
+        return .allow
     }
 
     public func evaluate(name: String) -> Verdict {

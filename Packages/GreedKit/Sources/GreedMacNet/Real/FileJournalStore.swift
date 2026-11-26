@@ -17,7 +17,11 @@ public final class FileJournalStore: JournalStoring, @unchecked Sendable {
         } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
             return nil
         }
-        return try Journal(plist: PlistCoding.deserialize(data))
+        do {
+            return try Journal(plist: PlistCoding.deserialize(data))
+        } catch {
+            throw JournalUnreadable("\(error)")
+        }
     }
 
     public func status() -> JournalStatus {
@@ -60,6 +64,13 @@ public final class FileJournalStore: JournalStoring, @unchecked Sendable {
 
     public func remove() throws {
         if unlink(path) != 0 && errno != ENOENT { throw BackendError("could not remove the journal: errno \(errno)") }
+        try syncDirectory((path as NSString).deletingLastPathComponent)
+    }
+
+    public func quarantine() throws {
+        let aside = path + ".unreadable"
+        unlink(aside)
+        guard rename(path, aside) == 0 || errno == ENOENT else { throw BackendError("could not move the journal aside: errno \(errno)") }
         try syncDirectory((path as NSString).deletingLastPathComponent)
     }
 

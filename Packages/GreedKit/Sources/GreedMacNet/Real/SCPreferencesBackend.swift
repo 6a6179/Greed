@@ -59,6 +59,10 @@ final class SCPreferencesSessionImpl: ProxyPreferencesSession {
         }
     }
 
+    func serviceExists(_ serviceID: String) throws -> Bool {
+        SCNetworkServiceCopy(prefs, serviceID as CFString) != nil
+    }
+
     private func proxiesProtocol(of serviceID: String, create: Bool) throws -> SCNetworkProtocol? {
         guard let service = SCNetworkServiceCopy(prefs, serviceID as CFString) else { throw fail("SCNetworkServiceCopy(\(serviceID))") }
         if let existing = SCNetworkServiceCopyProtocol(service, kSCNetworkProtocolTypeProxies) { return existing }

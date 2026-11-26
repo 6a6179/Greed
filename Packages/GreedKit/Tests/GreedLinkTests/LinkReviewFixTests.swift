@@ -65,7 +65,7 @@ extension LinkTests {
             let forwarder = LinkForwarder(dialer: rig.dialer())
             _ = try await forwarder.start(preferredPort: 0)
             defer { forwarder.stop() }
-            forwarder.deliverListenerStateForTesting(.waiting(.posix(.ENETDOWN)))
+            forwarder.deliverListenerStateForTesting(.failed(.posix(.ENETDOWN)))
             #expect(forwarder.snapshot().phase == .failed)
             forwarder.deliverListenerStateForTesting(.ready)
             #expect(forwarder.snapshot().phase == .listening)
@@ -79,7 +79,7 @@ extension LinkTests {
             #expect(await supervisor.current().forwarder.phase == .failed)
             #expect(await waitUntil { await supervisor.current().forwarder.phase == .listening })
             let after = await supervisor.current().forwarder.port
-            #expect(before != nil && after != nil)
+            #expect(before != nil && before == after, "the helper's settings point at this exact port")
         }
 
         @Test func theSessionCapFollowsTheDescriptorLimit() {

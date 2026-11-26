@@ -68,6 +68,12 @@ public final class LinkForwarder: @unchecked Sendable {
     private var lastUp: UInt64 = 0
     private var lastDown: UInt64 = 0
     private var timer: (any DispatchSourceTimer)?
+    /// A start() is between its check and its bind completing.
+    private var starting = false
+    private var waitingSince = 0
+    /// How long a running listener may sit in `waiting` (Network.framework may recover from a network flap) before it
+    /// counts as failed.
+    var waitGrace: Double = 15
 
     public init(dialer: PhoneDialer, maxSessions: Int = 512) {
         self.dialer = Mutex(dialer)
@@ -86,8 +92,13 @@ public final class LinkForwarder: @unchecked Sendable {
     /// `preferredPort` 0 asks the kernel for any free port. There is no local endpoint reuse: a port held by another
     /// process is skipped, never shared.
     public func start(preferredPort: UInt16 = Wire.macForwarderPort, portAttempts: Int = 16) async throws -> UInt16 {
-        let alreadyStarted = queue.sync { listener != nil }
+        let alreadyStarted = queue.sync { () -> Bool in
+            if listener != nil || starting { return true }
+            starting = true
+            return false
+        }
         if alreadyStarted { throw StartError.alreadyStarted }
+        defer { queue.sync { starting = false } }
         let descriptors = FileDescriptorLimit.raise(toward: 4096)
         queue.sync { maxSessions = Self.affordableSessions(requested: requestedMaxSessions, descriptorLimit: descriptors) }
         var lastFailure = "no attempt made"
@@ -156,13 +167,21 @@ public final class LinkForwarder: @unchecked Sendable {
         guard listener === changed else { return }
         switch state {
         case .ready:
+            waitingSince += 1
             phase = .listening
             lastError = nil
         case .failed(let error):
             listenerFailed(changed, "\(error)")
         case .waiting(let error):
-            // Not cancelled: Network.framework may recover. The supervisor rebinds if it does not.
-            listenerFailed(changed, "waiting: \(error)")
+            // Network.framework may recover (a network flap, wake from sleep), and a rebind would drop every session
+            // and may land on another port. Give it a grace period; the supervisor rebinds if it does not come back.
+            waitingSince += 1
+            let mark = waitingSince
+            lastError = "waiting: \(error)"
+            queue.asyncAfter(deadline: .now() + waitGrace) { [self] in
+                guard waitingSince == mark, listener === changed else { return }
+                listenerFailed(changed, "still waiting: \(error)")
+            }
         case .cancelled:
             listenerFailed(changed, "listener cancelled by the system")
         default:

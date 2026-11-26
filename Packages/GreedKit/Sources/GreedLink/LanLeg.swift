@@ -85,7 +85,12 @@ enum LanCycle {
             let result = await prober.probe(active)
             if result.outcome.isUsable { return LanCycleResult(candidates: [active], chosen: result, failures: []) }
         }
-        let candidates = await input.options.discovery(input.pairing.addresses, input.options.manualEntries).candidates()
+        // The phone says which port it listens on; the discovery sources only know the default. A manual entry carries its own.
+        let candidates = await input.options.discovery(input.pairing.addresses, input.options.manualEntries).candidates().map { candidate in
+            var candidate = candidate
+            if candidate.origin != .manual, input.pairing.port != 0 { candidate.port = input.pairing.port }
+            return candidate
+        }
         let results = await prober.probeAll(candidates)
         return LanCycleResult(candidates: candidates, chosen: LanProber.firstUsable(results), failures: results.filter { !$0.outcome.isUsable })
     }
@@ -127,7 +132,8 @@ final class LanState {
 
     func needsRefresh(now: Double, status: StatusResponse) -> Bool {
         guard options.isActive else { return false }
-        if options.enabled, pairing?.instanceID != status.instanceID { return true }
+        // A fetch that keeps failing (a store that cannot save, a phone that refuses) must not be retried every cycle.
+        if options.enabled, pairing?.instanceID != status.instanceID { return now - lastRefresh >= min(10, options.addressRefreshInterval) }
         return now - lastRefresh >= options.addressRefreshInterval
     }
 

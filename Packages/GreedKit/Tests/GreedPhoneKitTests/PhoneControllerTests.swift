@@ -334,4 +334,18 @@ enum RawHTTP {
         return (status, data[range.upperBound...])
     }
 }
+
+@Suite("Smoke launches")
+struct SmokeDefaultsTests {
+    @Test func aSmokeLaunchDoesNotShareTheRealAppsDefaults() {
+        let real = PhoneEnvironment.live(arguments: [])
+        let smoke = PhoneEnvironment.live(arguments: ["-greed.smoke", "YES"])
+        defer { smoke.defaults.removePersistentDomain(forName: "app.greed.smoke") }
+        let before = ExitMarkerStore(defaults: real.defaults).read()
+        ExitMarkerStore(defaults: smoke.defaults).write(ExitMarker(phase: .active, serving: true, cleanTermination: false))
+        ExitMarkerStore(defaults: smoke.defaults).clear()
+        #expect(ExitMarkerStore(defaults: real.defaults).read() == before, "a smoke launch clears its own marker, never the real one")
+        #expect(smoke.defaults !== real.defaults)
+    }
+}
 #endif

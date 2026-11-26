@@ -16,8 +16,11 @@ struct PairingStoreTests {
     }
 
     @Test func differentStoresGetDifferentIdentities() throws {
-        let a = try PairingStore(directory: TempDirectory().url).load()
-        let b = try PairingStore(directory: TempDirectory().url).load()
+        // Named, so the directories live (and are removed) with the test instead of being deleted the moment .url is read.
+        let dirA = TempDirectory()
+        let dirB = TempDirectory()
+        let a = try PairingStore(directory: dirA.url).load()
+        let b = try PairingStore(directory: dirB.url).load()
         #expect(a.instanceID != b.instanceID)
         #expect(a.token != b.token)
     }

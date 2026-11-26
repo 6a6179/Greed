@@ -17,6 +17,13 @@ public struct JournalEntry: Equatable, Sendable {
     }
 }
 
+/// The journal file exists but is not a journal this build can read. Retrying will never help.
+public struct JournalUnreadable: Error, CustomStringConvertible, Sendable {
+    public var reason: String
+    public init(_ reason: String) { self.reason = reason }
+    public var description: String { reason }
+}
+
 public struct Journal: Equatable, Sendable {
     public static let currentVersion = 1
 

@@ -39,6 +39,8 @@ public struct BootRecovery: Equatable, Sendable {
     public var didWork: Bool
     /// Steps that failed. A non-empty list means leftover state may remain.
     public var errors: [String]
+    /// Services whose proxy settings were left alone because they were changed after Greed wrote them.
+    public var leftAlone: [String] = []
 }
 
 /// The verb state machine. Every call must come from one serial queue (the server's); it is `@unchecked Sendable`
@@ -68,6 +70,8 @@ public final class HelperService: @unchecked Sendable {
     private var verification: TunnelVerification?
     private var idleTimer: (any ClockTimer)?
     private var retryTimer: (any ClockTimer)?
+    /// The port Greed's system proxy still points at after a restore that did not finish.
+    private var pendingPort: UInt16?
 
     /// Seconds between attempts to finish a restore that failed; the last value repeats until it works.
     static let restoreRetryDelays: [Double] = [5, 15, 30]
@@ -96,7 +100,7 @@ public final class HelperService: @unchecked Sendable {
         let hadJournal = backends.journal.status().present
         let report = restore(.all, reason: .bootRecovery)
         if journalPending() { scheduleRestoreRetry(reason: .bootRecovery, attempt: 0) }
-        return BootRecovery(didWork: hadJournal || !report.isEmpty, errors: report.errors)
+        return BootRecovery(didWork: hadJournal || !report.isEmpty, errors: report.errors, leftAlone: report.proxyLeftAlone.map(\.name))
     }
 
     /// Watches the global IPv4 and DNS keys so conflicts are re-evaluated while a tunnel is up.
@@ -134,9 +138,6 @@ public final class HelperService: @unchecked Sendable {
         }
         idleTimer?.cancel()
         idleTimer = nil
-        // A connected client owns the Mac's network state; a pending retry must not race its modes.
-        retryTimer?.cancel()
-        retryTimer = nil
         let id = nextSessionID
         nextSessionID += 1
         session = Session(id: id, peer: peer, helloMajor: nil, lastHeartbeat: backends.clock.now())
@@ -197,7 +198,6 @@ public final class HelperService: @unchecked Sendable {
     }
 
     private func scheduleRestoreRetry(reason: RestoreReason, attempt: Int) {
-        guard session == nil else { return }
         retryTimer?.cancel()
         idleTimer?.cancel()
         idleTimer = nil
@@ -209,7 +209,8 @@ public final class HelperService: @unchecked Sendable {
 
     private func restoreRetryFired(reason: RestoreReason, attempt: Int) {
         retryTimer = nil
-        guard session == nil else { return }
+        // A client that has switched a mode on since owns the journal now.
+        guard mode == .off else { return }
         _ = restore(.all, reason: reason)
         if journalPending() {
             scheduleRestoreRetry(reason: reason, attempt: attempt + 1)
@@ -253,7 +254,7 @@ public final class HelperService: @unchecked Sendable {
             return reply(id, HelperResult(helperVersion: HelperProtocolInfo.version, protocolMajor: HelperProtocolInfo.major, state: snapshot()))
 
         case .ping:
-            if mode != .off, let port = activePort, !backends.ports.ownsLoopbackListener(pid: current.peer.pid, port: port) {
+            if let port = activePort ?? (journalPending() ? pendingPort : nil), !backends.ports.ownsLoopbackListener(pid: current.peer.pid, port: port) {
                 log("client no longer owns 127.0.0.1:\(port); restoring")
                 _ = restore(.all, reason: .portOwnershipLost)
                 endSession()
@@ -273,6 +274,7 @@ public final class HelperService: @unchecked Sendable {
                 forgetLastRestore()
                 return reply(id, HelperResult(state: snapshot()))
             } catch {
+                if journalPending() { noteFailedStart(error) }
                 return failure(id, error)
             }
 
@@ -284,6 +286,8 @@ public final class HelperService: @unchecked Sendable {
         case .tunnelUp(let params):
             if let refusal = gateMutation(id, session: current, port: params.socksPort) { return refusal }
             do {
+                // Old system-proxy settings from an earlier run would otherwise stay on beside the tunnel.
+                if journalPending() { try proxy.restore() }
                 let generation = tunnel.nextGeneration
                 let info = try tunnel.up(socksPort: params.socksPort) { [weak self] status in
                     guard let self else { return }
@@ -296,6 +300,7 @@ public final class HelperService: @unchecked Sendable {
                 verification = info.verification
                 return reply(id, HelperResult(state: snapshot()))
             } catch {
+                if journalPending() { noteFailedStart(error) }
                 return failure(id, error)
             }
 
@@ -315,7 +320,7 @@ public final class HelperService: @unchecked Sendable {
             if !report.errors.isEmpty || journalPending() {
                 log("uninstall refused: the restore did not finish")
                 let why = report.errors.isEmpty ? "the saved proxy settings are still on disk" : report.errors.joined(separator: "; ")
-                return refuse(id, .backendFailure, "your network settings could not be put back, so nothing was removed: \(why)")
+                return refuse(id, .backendFailure, "your network settings could not be put back, so nothing was removed: \(why). From Terminal: sudo sh scripts/uninstall-helper.sh --force")
             }
             let files = backends.uninstaller
             let commands = backends.commands
@@ -324,7 +329,8 @@ public final class HelperService: @unchecked Sendable {
             endSession()
             return ServiceReply(response: response, closeSession: true) {
                 do { _ = try files.removeInstalledFiles() } catch { log("uninstall: could not remove files: \(error)") }
-                _ = try? commands.run(CommandPolicy.launchctl, ["bootout", "system/\(HelperPaths.label)"])
+                // bootout can wait for this very process to exit, and this queue also serves SIGTERM.
+                DispatchQueue.global().async { _ = try? commands.run(CommandPolicy.launchctl, ["bootout", "system/\(HelperPaths.label)"]) }
             }
         }
     }
@@ -379,6 +385,9 @@ public final class HelperService: @unchecked Sendable {
             }
         }
 
+        if scope != .tunnel {
+            pendingPort = journalPending() ? (activePort ?? pendingPort) : nil
+        }
         mode = .off
         activePort = nil
         conflicts = []
@@ -389,7 +398,19 @@ public final class HelperService: @unchecked Sendable {
             do { try backends.restoreRecords.save(record) } catch { log("could not keep the restore record: \(error)") }
             log("restored (\(reason.rawValue))")
         }
+        // A client that stays connected never triggers the disconnect path, so its failed restore needs its own retry.
+        if scope != .tunnel, session != nil, journalPending() { scheduleRestoreRetry(reason: reason, attempt: 0) }
         return report
+    }
+
+    /// An enable or up failed and the rollback left Greed's settings on: say so and keep trying.
+    private func noteFailedStart(_ error: any Error) {
+        var report = RestoreReport()
+        report.errors.append("start failed and the rollback did not finish: \(error)")
+        let record = RestoreRecord(reason: .startFailed, at: isoTimestamp(backends.clock.wallClock()), report: report)
+        lastRestore = record
+        do { try backends.restoreRecords.save(record) } catch { log("could not keep the restore record: \(error)") }
+        scheduleRestoreRetry(reason: .startFailed, attempt: 0)
     }
 
     /// A new mode supersedes the old explanation.
