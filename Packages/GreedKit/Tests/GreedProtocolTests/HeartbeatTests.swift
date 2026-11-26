@@ -98,8 +98,10 @@ struct HeartbeatTests {
     }
 
     @Test func rawClocksAreMonotonicAndConsistent() {
-        let c1 = MonotonicClock.continuousNanoseconds(), s1 = MonotonicClock.suspendingNanoseconds()
-        let c2 = MonotonicClock.continuousNanoseconds(), s2 = MonotonicClock.suspendingNanoseconds()
+        // Suspending first: on a machine that has never slept the two clocks are equal, so whichever is read second
+        // is a few nanoseconds ahead.
+        let s1 = MonotonicClock.suspendingNanoseconds(), c1 = MonotonicClock.continuousNanoseconds()
+        let s2 = MonotonicClock.suspendingNanoseconds(), c2 = MonotonicClock.continuousNanoseconds()
         #expect(c2 >= c1 && s2 >= s1)
         #expect(c1 >= s1, "the continuous clock never reads behind the suspending clock")
         #expect(Duration.seconds(2).totalSeconds == 2)

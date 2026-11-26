@@ -152,9 +152,11 @@ public struct ControlRouter: Sendable {
             )))
 
         case .time:
+            // Suspending first, so the continuous reading is never behind it, even on a device that has not slept.
+            let suspending = MonotonicClock.suspendingNanoseconds()
+            let continuous = MonotonicClock.continuousNanoseconds()
             reply(Self.json(TimeResponse(
-                continuousNanos: MonotonicClock.continuousNanoseconds(), suspendingNanos: MonotonicClock.suspendingNanoseconds(),
-                wallClock: ISO8601DateFormatter().string(from: Date())
+                continuousNanos: continuous, suspendingNanos: suspending, wallClock: ISO8601DateFormatter().string(from: Date())
             )))
         }
     }
