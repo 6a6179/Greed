@@ -45,6 +45,10 @@ public final class LinkForwarder: @unchecked Sendable {
         var relay: Relay?
         /// Accepted before the link decision: waiting, not dialled yet.
         var held = false
+        /// Waiting for one of the dial slots.
+        var queued = false
+        /// A receive is armed on the client to notice a hang-up before a relay owns it.
+        var watching = false
         /// The stream to the phone, once it is open.
         var upstream: NWConnection?
         /// Bytes the client sent while held. They were read only to notice a hang-up, so they go to the phone first.
@@ -85,6 +89,17 @@ public final class LinkForwarder: @unchecked Sendable {
     /// The longest a client is held for a link decision that does not come; it is then reset, because with no decision the
     /// route is not known to work and a dial could hang on a silent link. The supervisor sets it to outlast its first pass.
     var holdLimit: Double = 5
+    /// The most dials to the phone in flight at once. The phone refuses a peer over its own allowance for connections still
+    /// answering the challenge (64 on older builds), and a refused client fails, so a burst is paced under that instead.
+    var dialLimit = 32
+    /// The longest a client waits for a dial slot; it is then reset, as for a hold.
+    var dialWaitLimit: Double = 10
+    /// Dials that have started and not yet returned a stream or an error.
+    private var dialsInFlight = 0
+    /// Bumped by `stop()`, so a dial from before it does not give back a slot it no longer holds.
+    private var dialEpoch = 0
+    /// Clients waiting for a slot, oldest first. An id whose session is gone or no longer `queued` is skipped.
+    private var waiting: [Int] = []
 
     /// With `startUndecided`, clients that arrive before `setFastReject` is first called are held, not dialled: the route
     /// to the phone may not be known yet, and a dial with no route would close an already accepted connection.
@@ -218,6 +233,9 @@ public final class LinkForwarder: @unchecked Sendable {
             phase = .idle
             timer?.cancel()
             timer = nil
+            dialEpoch += 1
+            dialsInFlight = 0
+            waiting = []
             for (id, session) in sessions { tearDown(id: id, session: session) }
         }
     }
@@ -228,7 +246,12 @@ public final class LinkForwarder: @unchecked Sendable {
     /// The first call is also the link decision: clients held until then are reset (on) or dialled (off).
     public func setFastReject(_ on: Bool) {
         queue.sync {
-            if undecided { release(fastReject: on) } else { fastReject = on }
+            if undecided {
+                release(fastReject: on)
+            } else {
+                fastReject = on
+                if on { resetWaiting() }
+            }
         }
     }
 
@@ -284,20 +307,70 @@ public final class LinkForwarder: @unchecked Sendable {
         }
         if undecided {
             armHoldTimer(id: id)
-            watchHeld(id: id, client: client)
+            watchClient(id: id)
         } else {
+            requestDial(id: id)
+        }
+    }
+
+    /// Dials at once while a slot is free, else the client waits its turn.
+    private func requestDial(id: Int) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if dialsInFlight < dialLimit {
             startDial(id: id)
+            return
+        }
+        sessions[id]?.queued = true
+        waiting.append(id)
+        watchClient(id: id)
+        queue.asyncAfter(deadline: .now() + dialWaitLimit) { [self] in
+            guard let session = sessions[id], session.queued else { return }
+            rejected &+= 1
+            session.client.stateUpdateHandler = nil
+            session.client.forceCancel()
+            sessions[id] = nil
+        }
+    }
+
+    /// A slot frees when a dial returns, whether it succeeded or not, so the next client in line goes then.
+    private func dialNextWaiting() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        while dialsInFlight < dialLimit, !waiting.isEmpty {
+            let id = waiting.removeFirst()
+            guard sessions[id]?.queued == true else { continue }
+            startDial(id: id)
+        }
+    }
+
+    /// The link is known not to serve: clients waiting for a slot are reset, not dialled.
+    private func resetWaiting() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        let ids = waiting
+        waiting = []
+        for id in ids {
+            guard let session = sessions[id], session.queued else { continue }
+            rejected &+= 1
+            session.client.stateUpdateHandler = nil
+            session.client.forceCancel()
+            sessions[id] = nil
         }
     }
 
     private func startDial(id: Int) {
         let dial = dialer.withLock { $0 }
+        let epoch = dialEpoch
+        dialsInFlight += 1
+        sessions[id]?.queued = false
         let task = Task { [self] in
-            do {
-                let upstream = try await dial.dial(queue)
-                queue.async { [self] in attach(id: id, upstream: upstream) }
-            } catch {
-                queue.async { [self] in dialFailed(id: id) }
+            let result: Result<NWConnection, any Error>
+            do { result = .success(try await dial.dial(queue)) } catch { result = .failure(error) }
+            queue.async { [self] in
+                if epoch == dialEpoch { dialsInFlight -= 1 }
+                switch result {
+                case .success(let upstream): attach(id: id, upstream: upstream)
+                case .failure: dialFailed(id: id)
+                }
+                dialNextWaiting()
             }
         }
         sessions[id]?.dial = task
@@ -308,7 +381,9 @@ public final class LinkForwarder: @unchecked Sendable {
         dispatchPrecondition(condition: .onQueue(queue))
         undecided = false
         fastReject = reject
-        for (id, session) in sessions where session.held {
+        // In arrival order, so the clients that waited longest are dialled first.
+        for id in sessions.keys.sorted() {
+            guard let session = sessions[id], session.held else { continue }
             if reject {
                 rejected &+= 1
                 session.client.stateUpdateHandler = nil
@@ -316,9 +391,10 @@ public final class LinkForwarder: @unchecked Sendable {
                 sessions[id] = nil
             } else {
                 sessions[id]?.held = false
-                startDial(id: id)
+                requestDial(id: id)
             }
         }
+        if reject { resetWaiting() }
     }
 
     /// A hold that outlives its decision would hang browsers, so it ends on its own. The client is reset, never dialled:
@@ -333,11 +409,17 @@ public final class LinkForwarder: @unchecked Sendable {
         }
     }
 
-    /// A held client has no relay, so nothing would read from it and a hang-up would go unnoticed until the release. One
+    /// A held or waiting client has no relay, so nothing would read from it and a hang-up would go unnoticed until the release. One
     /// receive watches for it. Whatever the client sends meanwhile is kept for the phone (or forwarded at once when the
     /// relay is already running). While no relay owns the client the watch is armed again after each chunk, so a hang-up
     /// after the request bytes is still seen. Past 64 KiB kept it stops reading, so TCP backpressure makes the client wait,
     /// as in a relay.
+    private func watchClient(id: Int) {
+        guard let session = sessions[id], !session.watching else { return }
+        sessions[id]?.watching = true
+        watchHeld(id: id, client: session.client)
+    }
+
     private func watchHeld(id: Int, client: NWConnection) {
         client.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [self] data, _, isComplete, error in
             dispatchPrecondition(condition: .onQueue(queue))
