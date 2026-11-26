@@ -89,12 +89,10 @@ extension NoticeFactory {
         case .conflicts(let list): what = list.map(\.detail).joined(separator: " ")
         case .verificationFailed(let v): what = verificationText(v)
         }
-        let outcome = restoredCleanly
-            ? "Greed took the tunnel down and put your network back."
-            : "Greed tried to take the tunnel down, but the helper could not confirm that your network was put back."
+        let outcome = restoredCleanly ? "Network restored." : "Restore unconfirmed."
         return Notice(
-            id: "wake-problem", severity: restoredCleanly ? .warning : .error, title: "Full tunnel was switched off after wake",
-            body: "After the Mac woke, the tunnel was not carrying your traffic. \(what) \(outcome)",
+            id: "wake-problem", severity: restoredCleanly ? .warning : .error, title: "Tunnel off after wake",
+            body: "Tunnel not carrying traffic after wake. \(what) \(outcome)",
             actions: [.dismiss, .retry(.fullTunnel)]
         )
     }
@@ -102,27 +100,27 @@ extension NoticeFactory {
     /// The restore the app asked for finished with errors, left a service alone, or could not be confirmed.
     static func restoreIncomplete(mode: Mode, problem: String, restoreCommand: String?) -> Notice {
         var actions: [NoticeAction] = [.dismiss]
-        if let restoreCommand { actions.insert(.copy(label: "Copy restore command", text: restoreCommand), at: 0) }
-        return Notice(id: "restore-incomplete", severity: .warning, title: "\(mode.title) may not be fully switched off", body: problem, actions: actions)
+        if let restoreCommand { actions.insert(.copy(label: "Copy command", text: restoreCommand), at: 0) }
+        return Notice(id: "restore-incomplete", severity: .warning, title: "\(mode.shortTitle) may not be fully off", body: problem, actions: actions)
     }
 
     /// Switching modes takes the old one down before the new one starts, so a failed switch leaves the Mac on Direct.
     static func previousModeRemoved(_ previous: Mode) -> Notice {
         Notice(
-            id: "previous-mode-removed", severity: .warning, title: "\(previous.title) was switched off",
-            body: "Switching modes takes the old one down before the new one starts, so the Mac is on Direct now, whatever the kill switch says. Turn \(previous.title) on again if you want it.",
+            id: "previous-mode-removed", severity: .warning, title: "\(previous.shortTitle) switched off",
+            body: "Switching modes takes the old one down first. The Mac is on Direct.",
             actions: [.retry(previous), .dismiss])
     }
 
     /// With the kill switch off a long-unavailable phone gets the Mac its normal network back. It only says so when the
     /// helper confirmed the restore; otherwise the "may not be fully switched off" notice is the one to believe.
     static func killSwitchOff(was: Mode, restoredCleanly: Bool) -> Notice {
-        let outcome = restoredCleanly
-            ? "so Greed gave the Mac its normal network back. Traffic now bypasses the iPhone."
-            : "so Greed switched \(was.title) off, but the helper could not confirm that your network settings were put back (see the other notice)."
+        let body = restoredCleanly
+            ? "iPhone gone \(Int(KillSwitchPolicy.graceSeconds)) s. Normal network back; traffic bypasses the iPhone."
+            : "iPhone gone \(Int(KillSwitchPolicy.graceSeconds)) s. Switched off, but restore unconfirmed."
         return Notice(
-            id: "kill-switch-off", severity: .warning, title: "\(was.title) switched off",
-            body: "The iPhone was unavailable for \(Int(KillSwitchPolicy.graceSeconds)) seconds and the kill switch is off, \(outcome)",
+            id: "kill-switch-off", severity: .warning, title: "\(was.shortTitle) switched off",
+            body: body,
             actions: [.dismiss, .retry(was)])
     }
 

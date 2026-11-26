@@ -20,8 +20,8 @@ import Testing
         #expect(RestoredMode.infer(from: report(stale: true)) == .fullTunnel)
         let notice = NoticeFactory.restoredByHelper(
             RestoreRecord(reason: .bootRecovery, at: "2030-01-01T00:00:00Z", report: report(stale: true)), mode: RestoredMode.infer(from: report(stale: true)))
-        #expect(notice.title == "Full tunnel was switched off")
-        #expect(notice.body.contains("leftover network entries"))
+        #expect(notice.title == "Tunnel stopped")
+        #expect(notice.body.contains("Cleared"))
     }
 
     @Test func proxyEntriesMeanSystemProxyAndAMixOrNothingIsNeutral() {
@@ -32,8 +32,8 @@ import Testing
         #expect(RestoredMode.infer(from: report(proxy: true, stale: true)) == nil)
         #expect(RestoredMode.infer(from: report(errors: true)) == nil)
         let neutral = NoticeFactory.restoredByHelper(RestoreRecord(reason: .bootRecovery, at: "", report: report(errors: true)), mode: nil)
-        #expect(neutral.title == "Network settings were restored")
-        #expect(NoticeFactory.restoredByHelper(nil, mode: nil).title.contains("network settings"))
+        #expect(neutral.title == "Network restored")
+        #expect(NoticeFactory.restoredByHelper(nil, mode: nil).title == "Greed switched off")
     }
 
     // MARK: After wake
@@ -114,11 +114,11 @@ import Testing
 
     @Test func theWakeNoticeSaysWhatWasWrongAndWhetherTheNetworkCameBack() {
         let ok = NoticeFactory.wakeProblem(.conflicts([conflict]), restoredCleanly: true)
-        #expect(ok.title == "Full tunnel was switched off after wake")
-        #expect(ok.body.contains("Tailscale owns the default route") && ok.body.contains("put your network back"))
+        #expect(ok.title == "Tunnel off after wake")
+        #expect(ok.body.contains("Tailscale owns the default route") && ok.body.hasSuffix("Network restored."))
         #expect(ok.severity == .warning)
         let notOK = NoticeFactory.wakeProblem(.verificationFailed(bad), restoredCleanly: false)
-        #expect(notOK.body.contains("DNS lookups") && notOK.body.contains("could not confirm"))
+        #expect(notOK.body.contains("DNS") && notOK.body.hasSuffix("Restore unconfirmed."))
         #expect(notOK.severity == .error)
         #expect(notOK.actions.contains(.retry(.fullTunnel)))
     }
@@ -127,23 +127,24 @@ import Testing
 
     @Test func theKillSwitchNoticeOnlyClaimsARestoreTheHelperConfirmed() {
         let clean = NoticeFactory.killSwitchOff(was: .systemProxy, restoredCleanly: true)
-        #expect(clean.body.contains("gave the Mac its normal network back"))
+        #expect(clean.body == "iPhone gone 20 s. Normal network back; traffic bypasses the iPhone.")
         let unclean = NoticeFactory.killSwitchOff(was: .systemProxy, restoredCleanly: false)
         #expect(!unclean.body.contains("normal network back"))
-        #expect(unclean.body.contains("could not confirm"))
+        #expect(unclean.body == "iPhone gone 20 s. Switched off, but restore unconfirmed.")
         #expect(clean.id == unclean.id)
     }
 
     @Test func restoreIncompleteOffersTheCommandWhenThereIsOne() {
         let n = NoticeFactory.restoreIncomplete(mode: .fullTunnel, problem: "boom", restoreCommand: "sudo x 47080")
-        #expect(n.id == "restore-incomplete" && n.title == "Full tunnel may not be fully switched off")
-        #expect(n.actions == [.copy(label: "Copy restore command", text: "sudo x 47080"), .dismiss])
+        #expect(n.id == "restore-incomplete" && n.title == "Tunnel may not be fully off")
+        #expect(n.actions == [.copy(label: "Copy command", text: "sudo x 47080"), .dismiss])
         #expect(NoticeFactory.restoreIncomplete(mode: .fullTunnel, problem: "boom", restoreCommand: nil).actions == [.dismiss])
     }
 
     @Test func aFailedSwitchSaysThePreviousModeIsGone() {
         let n = NoticeFactory.previousModeRemoved(.systemProxy)
-        #expect(n.id == "previous-mode-removed" && n.title == "System proxy was switched off")
+        #expect(n.id == "previous-mode-removed" && n.title == "System switched off")
+        #expect(n.body == "Switching modes takes the old one down first. The Mac is on Direct.")
         #expect(n.actions == [.retry(.systemProxy), .dismiss])
     }
 

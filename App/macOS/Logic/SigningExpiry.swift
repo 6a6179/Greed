@@ -30,22 +30,22 @@ enum SigningExpiry {
     static func assess(_ expiry: Date, now: Date) -> Assessment? {
         let left = expiry.timeIntervalSince(now)
         if left <= 0 {
-            return Assessment(level: .expired, text: "The iPhone app's signature expired on \(day(expiry)). Re-sign and reinstall it.")
+            return Assessment(level: .expired, text: "Phone signature expired. Re-sign, reinstall.")
         }
         let days = Int((left / 86_400).rounded(.down))
         guard days <= infoDays else { return nil }
         let when = days >= 1 ? (days == 1 ? "1 day" : "\(days) days") : Format.duration(left)
         if days <= warningDays {
-            return Assessment(level: .warning, text: "Signature expires in \(when). Re-sign and reinstall the iPhone app before then.")
+            return Assessment(level: .warning, text: "Phone signature ends in \(when). Re-sign.")
         }
-        return Assessment(level: .info, text: "Signature expires in \(when)")
+        return Assessment(level: .info, text: "Phone signature ends in \(when)")
     }
 
     /// The fix line for "an iPhone is attached but Greed does not answer", when the remembered date says why.
     static func deadAppFix(remembered: Date?, now: Date) -> String? {
         guard let remembered, remembered <= now else { return nil }
         // The date is the last one the app reported, possibly days old, and the user may have re-signed since.
-        return "The last signature date seen for the iPhone app, \(day(remembered)), has passed, so it may not start. If you just reinstalled it, open Greed on the iPhone and tap Start. Otherwise re-sign the IPA and reinstall it."
+        return "Signature ended \(day(remembered)). Reinstall, or open it and tap Start."
     }
 }
 

@@ -91,13 +91,13 @@ The second argument is optional only if you built the app yourself: without it t
 | **If the bundle ID changed** | Expected; the app does not depend on it. |
 | **Which date matters** | The app stops launching when the provisioning profile **or** the certificate that signed it expires, whichever is first, and the certificate can run out days before the profile. The script reads the signing certificate from the code signature, marks it in the profile's list ("signed this app") and prints a "first to expire" line; that date is the one that matters. The iPhone app and the Mac menu show the same date (the phone reports it as `signingExpiry`, with `profileExpiry` and `certificateExpiry` beside it), unless the profile lists another certificate that runs out sooner: the app cannot tell which certificate signed it, so it warns from the earliest one, and the script prints a note saying so. |
 | **If the signing certificate is not one the profile lists** | Do not install it: iOS normally refuses an app like that. Ask the signer for a certificate and profile that belong together. |
-| **If the earlier date is within days** | The whole test plan has to fit before that date. The script reports a problem when it is under 7 days away. The phone shows a line from 14 days out and a warning from 3 days out, and the Mac menu shows "Signature expires in N days" from 14 days out. |
+| **If the earlier date is within days** | The whole test plan has to fit before that date. The script reports a problem when it is under 7 days away. The phone shows a line from 14 days out and a warning from 3 days out, and the Mac shows "Phone signature ends in N days" (in Diagnostics from 14 days out, in the menu from 3 days out). |
 
 ## T1. Phone-only self-test
 
 Fix problems here before any Mac test, because a phone-side bug makes every later number meaningless.
 
-In the app, open Diagnostics and run the self-test. It checks the pinned egress path, the NAT64 result and the interface survey. Then pull the result from the Mac:
+In the app, open Details > Diagnostics and run the self-test. It checks the pinned egress path, the NAT64 result and the interface survey. Then pull the result from the Mac:
 
 ```bash
 "$GC" selftest > selftest-T1.json
@@ -158,7 +158,7 @@ Mac through the proxy, host 1, 15 seconds of warm-up and then a 60 second window
 
 That download counts against the phone's data plan, and it is from a speed-test host, which a carrier may treat differently from your two file hosts. Run it with the Mac idle: live Mac traffic shares the same link and makes the phone-direct number too low. If the phone stopped at the time limit, the line says so; the rate is still real.
 
-If it says the phone-direct number is not available, the line says why. A phone app built before this feature, or a self-test that was already running without a speed test, has no speed result: update the phone app, or read the number off the app's Diagnostics screen (switch on "Include speed test") and pass it in (Mbit/s):
+If it says the phone-direct number is not available, the line says why. A phone app built before this feature, or a self-test that was already running without a speed test, has no speed result: update the phone app, or read the number off the app's Diagnostics screen (Details > Diagnostics, switch on "Speed test") and pass it in (Mbit/s):
 
 ```bash
 "$GC" probe speed --url http://HOST1/bigfile --seconds 60 --warmup 15 --phone-mbps 40
@@ -193,7 +193,7 @@ Also keep the numbers: they are the evidence for the T10 comparison tomorrow. No
 
 ## T4. NAT64 and IPv4 literals
 
-In the app, turn on Lab mode (Lab screen). Without it the probe can only test the current strategy.
+In the app, turn on Lab mode (Details > Lab). Without it the probe can only test the current strategy.
 
 ```bash
 "$GC" probe nat64
@@ -243,7 +243,7 @@ Turn the phone's Wi-Fi back off before T6.
 
 ## T6. Keepalive ladder (does the app survive a locked phone)
 
-This finds the cheapest combination of keepalive layers that keeps the proxy alive with the screen off. You toggle layers on the Lab screen of the app. Run each mode as below; every mode is a pair: set it up, then run the soak from the Mac. Between modes, bring the app to the foreground once.
+This finds the cheapest combination of keepalive layers that keeps the proxy alive with the screen off. You toggle layers in Details > Lab in the app. Run each mode as below; every mode is a pair: set it up, then run the soak from the Mac. Between modes, bring the app to the foreground once.
 
 Optional: confirm the phone really is locked while the soak runs (replace `DEVICE` with the identifier from `xcrun devicectl list devices`):
 
@@ -312,7 +312,7 @@ This opens 300 transfers of 1 MiB each, 100 at a time, then runs one 60 second b
 
 Why 100 at a time: the phone refuses new handshakes beyond 128 in progress at once (the design's handshake cap). A burst of 300 simultaneous connects therefore produces refusals by design, which shows up as SOCKS reply `0x01` and a rising `refused` count.
 
-The `refused` count includes every reason, not only the handshake cap. To see why, run `"$GC" status` (the `refused by` line), open Diagnostics on the phone (Refused connections), or open Diagnostics in the Mac menu. The reasons are `too many at once` (this cap), `went quiet before asking for anything` (a connection that opened and said nothing), `blocked destination` (with what kind of address), `wrong LAN token` and a few more. The counts are totals since the phone app started and start again at zero when it restarts. A phone app built before this feature reports only the total, and `status` says so. A real browser opens far fewer at once. If you want to see the cap, run with `--concurrency 300`, and expect failures.
+The `refused` count includes every reason, not only the handshake cap. To see why, run `"$GC" status` (the `refused by` line), open Details > Diagnostics on the phone (Refused), or open the ··· menu > Diagnostics on the Mac. The reasons are `too many at once` (this cap), `went quiet before asking for anything` (a connection that opened and said nothing), `blocked destination` (with what kind of address), `wrong LAN token` and a few more. The counts are totals since the phone app started and start again at zero when it restarts. A phone app built before this feature reports only the total, and `status` says so. A real browser opens far fewer at once. If you want to see the cap, run with `--concurrency 300`, and expect failures.
 
 | | |
 |---|---|
@@ -433,7 +433,7 @@ When the printed actions look right, run the real install from Terminal:
 sudo sh scripts/install-helper.sh "$APP/Contents/Helpers" "$(id -u)"
 ```
 
-The in-app "Install helper" does the same but passes the SHA-256 of `greedd` and `greed-tun` that `make mac` compiled into the app, and the script text itself, so root never runs anything from the bundle that the build did not vouch for. From Terminal you can pin them yourself (`--sha256 greedd=<hex> --sha256 greed-tun=<hex>`, both or neither); without pins the script says so and continues.
+The in-app "Install…" (the ··· menu > Helper…) does the same but passes the SHA-256 of `greedd` and `greed-tun` that `make mac` compiled into the app, and the script text itself, so root never runs anything from the bundle that the build did not vouch for. From Terminal you can pin them yourself (`--sha256 greedd=<hex> --sha256 greed-tun=<hex>`, both or neither); without pins the script says so and continues.
 
 Before and after the install, record the mode of the shared tools directory. It must not change (it is normally `drwxr-xr-t`):
 
@@ -544,7 +544,7 @@ To run the whole up, down, compare cycle in one command, which is also a fast re
 
 ### The `kill -9` matrix (the dead-man switch)
 
-Helper log: a failed request writes one line, `request <verb> failed: <detail>`, and every `tunnel down` line ends with its cause in parentheses, for example `tunnel down (requested)`. When a step of tunnel start fails, the detail and the cause are both `step failed: <step name>: <code>`, for example `request tunnel.up failed: step failed: DNS readiness: backend-failure` and `tunnel down (step failed: DNS readiness: backend-failure)`. The step names are `stale-state sweep`, `open utun`, `configure interface`, `start engine`, `send engine config`, `add routes`, `DNS readiness` and `publish service key`. A failed verification logs `tunnel down (verification failed)` and `request tunnel.up failed: verify-failed`. A conflict logs `request tunnel.up failed: conflict (utun29)`, with the interface name only when it is a utun. Error text is never logged, because it can name network services. The DNS readiness step asks up to three times, 2 s each, before it fails. The log file is cut back to its newest 256 KiB when it passes 1 MiB. This needs the updated helper (Update helper in the Helper window). The Mac app also logs failed starts and helper install failures to the unified log (subsystem `app.greed.mac`, category `mode`): the notice id and severity are public and the text is private, so `log show` prints it as `<private>`. The full text of the last 20 problems is in memory only: the Recent problems list in the Diagnostics window (newest first, with the time) and the `failures` list of the state dump.
+Helper log: a failed request writes one line, `request <verb> failed: <detail>`, and every `tunnel down` line ends with its cause in parentheses, for example `tunnel down (requested)`. When a step of tunnel start fails, the detail and the cause are both `step failed: <step name>: <code>`, for example `request tunnel.up failed: step failed: DNS readiness: backend-failure` and `tunnel down (step failed: DNS readiness: backend-failure)`. The step names are `stale-state sweep`, `open utun`, `configure interface`, `start engine`, `send engine config`, `add routes`, `DNS readiness` and `publish service key`. A failed verification logs `tunnel down (verification failed)` and `request tunnel.up failed: verify-failed`. A conflict logs `request tunnel.up failed: conflict (utun29)`, with the interface name only when it is a utun. Error text is never logged, because it can name network services. The DNS readiness step asks up to three times, 2 s each, before it fails. The log file is cut back to its newest 256 KiB when it passes 1 MiB. This needs the updated helper (Update… in the Helper window, from the ··· menu > Helper…). The Mac app also logs failed starts and helper install failures to the unified log (subsystem `app.greed.mac`, category `mode`): the notice id and severity are public and the text is private, so `log show` prints it as `<private>`. The full text of the last 20 problems is in memory only: the Recent problems list in the Diagnostics window (newest first, with the time) and the `failures` list of the state dump.
 
 The claim is that however the app or the helper dies, the Mac's network comes back. Run each row, then run `verify-clean --check` and `helper status`. Keep the output of every row.
 
@@ -574,7 +574,7 @@ After every row:
 
 A USB cable that is attached but silent no longer blocks a working LAN link: if the USB probe fails and the paired phone answers on the LAN, the Mac uses the LAN (`link` stays `lan`, `usbSilent` is true in the JSON snapshot, and `usbSilentDetail` says what the cable did). `forward` prints a `USB attached but not answering` line when that changes (and `USB is no longer silent` when it clears), and Diagnostics shows a `USB cable` row. One missed LAN probe does not move the route to the silent cable; the LAN keeps it until it has failed twice in a row. It uses USB again as soon as USB answers.
 
-This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **With token** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
+This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default and only the phone's own Details > Security screen can allow it. Two things must be true first. On the phone, Details > Security > LAN access is **Token** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
 
 ```bash
 "$GC" lan probe --pair
@@ -591,7 +591,7 @@ With the phone on Wi-Fi and the Mac on the same Wi-Fi, unplug nothing yet:
 | | |
 |---|---|
 | **Pass** | The list of candidates is in this order: default routers the Mac already uses, then addresses the phone listed for itself over USB that share a subnet with a Mac interface, then manual entries. At least one line says `USABLE ... authenticated, instance ...`, and the last line says which the app would use. |
-| **`no challenge: ... LAN access is probably off`** | The phone closed or ignored the connection. Set Security > LAN access to With token on the phone. |
+| **`no challenge: ... LAN access is probably off`** | The phone closed or ignored the connection. Set Details > Security > LAN access to Token on the phone. |
 | **`rejected: ... wrong or rotated token`** | Run `"$GC" lan probe --pair` again over USB. Rotating the token on the phone invalidates the stored one. |
 | **`no candidates`** | The Mac has no interface on the phone's network. Try `--manual 192.168.x.y%en0`. |
 | **Wi-Fi client isolation** | Some routers block device-to-device traffic. Every candidate then shows `unreachable`. This is a network property, not a bug; use the hotspot case below. |

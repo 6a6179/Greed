@@ -63,8 +63,8 @@ extension LanAccess {
     var title: String {
         switch self {
         case .off: "Off"
-        case .authenticated: "With token"
-        case .open: "Open for 1 hour"
+        case .authenticated: "Token"
+        case .open: "Open"
         }
     }
 }

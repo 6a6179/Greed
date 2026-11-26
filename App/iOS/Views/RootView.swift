@@ -6,12 +6,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            TabView {
-                Tab("Proxy", systemImage: "antenna.radiowaves.left.and.right") { MainView() }
-                Tab("Diagnostics", systemImage: "stethoscope") { DiagnosticsView() }
-                Tab("Lab", systemImage: "flask") { LabView() }
-                Tab("Security", systemImage: "lock.shield") { SecurityView() }
-            }
+            MainView()
             if phone.keepalive.awake.isOverlayVisible {
                 DimOverlay()
                     .transition(.opacity)

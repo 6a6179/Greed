@@ -5,7 +5,7 @@ Greed is a proxy server that runs on an iPhone, plus a Mac menu bar app that for
 Two parts:
 
 - **iOS app** (`App/iOS`): a SOCKS4/4a/5 and HTTP proxy on port 41080 (SOCKS5 CONNECT, HTTP CONNECT, plain HTTP, and a small JSON control API under `/greed/v1/`), with keepalive layers so iOS keeps it running in the background.
-- **Mac app** (`App/macOS`): a menu bar app that listens on `127.0.0.1:47080` and relays to the phone through `usbmuxd`, or, as a fallback when the cable is out or attached but not answering (a locked phone may pass nothing over USB), over a token-authenticated LAN leg (the phone refuses it until you turn LAN access on in its Security tab). It has four modes:
+- **Mac app** (`App/macOS`): a menu bar app that listens on `127.0.0.1:47080` and relays to the phone through `usbmuxd`, or, as a fallback when the cable is out or attached but not answering (a locked phone may pass nothing over USB), over a token-authenticated LAN leg (the phone refuses it until you turn LAN access on in Details > Security > LAN access). It has four modes:
   - **Off.**
   - **Direct (SOCKS proxy):** only the listener. No admin rights, no system changes. Point a browser or `ALL_PROXY=socks5h://127.0.0.1:47080` at it.
   - **System proxy:** sets the HTTP, HTTPS and SOCKS proxy of the network services that are enabled when you turn it on. A service that appears later (a USB Ethernet adapter, a new Wi-Fi service) is not covered and goes out direct.
@@ -102,7 +102,7 @@ THIRD_PARTY_NOTICES.md licences of the tunnel engine's components
 
 ## When the iPhone app stops launching
 
-A re-signed app stops launching when the provisioning profile or the certificate that signed it expires, whichever comes first, and the certificate can run out days before the profile. `scripts/inspect-signed-ipa.sh` reads the signing certificate from the code signature, prints both dates and says which is first. The iPhone app reports the earlier date too, with an info line from 14 days out and a warning from 3 days out, and the Mac menu shows "Signature expires in N days" over the same period. Re-sign and reinstall before that date: a dead app cannot warn anyone. The Mac remembers the last date it saw, and when the app stops answering after that date it says the signature has probably run out.
+A re-signed app stops launching when the provisioning profile or the certificate that signed it expires, whichever comes first, and the certificate can run out days before the profile. `scripts/inspect-signed-ipa.sh` reads the signing certificate from the code signature, prints both dates and says which is first. The iPhone app reports the earlier date too, with an info line from 14 days out and a warning from 3 days out, and the Mac shows "Phone signature ends in N days" (in the Diagnostics window from 14 days out, in the menu from 3 days out). Re-sign and reinstall before that date: a dead app cannot warn anyone. The Mac remembers the last date it saw, and when the app stops answering after that date it says the signature has probably run out.
 
 The app itself only has the profile's list of certificates to go by. If the profile lists more than one, the app uses the earliest one that was still valid when it was launched, which can be earlier than the real date; the script prints a note when that is the case. None of this has been checked against a profile from a real signing service yet.
 

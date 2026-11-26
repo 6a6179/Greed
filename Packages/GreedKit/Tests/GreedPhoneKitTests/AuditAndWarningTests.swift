@@ -67,6 +67,7 @@ struct AuditAndWarningTests {
         let wifi = PhoneWarningBuilder.build(i).first { $0.kind == .egressNotPinned }
         #expect(wifi?.severity == .warning)
         #expect(wifi?.message.contains("may leave over Wi-Fi") == false)
+        #expect(wifi?.message == "Cellular not required. Reset in Lab.")
         i.lab = .deviceDefault
         #expect(!kinds(i).contains(.egressNotPinned))
         i.lab.egressPolicy = .systemDefault
@@ -81,7 +82,7 @@ struct AuditAndWarningTests {
         i.cellular = CellularStatus(status: .unsatisfied, unsatisfiedReason: "cellularDenied", supportsIPv4: false, supportsIPv6: false)
         let w = PhoneWarningBuilder.build(i)
         #expect(w.map(\.kind) == [.cellularDenied])
-        #expect(w[0].message.contains("Cellular Data is off for Greed"))
+        #expect(w[0].message == "Cellular off for Greed. Turn on in Settings.")
         #expect(w[0].severity == .critical)
     }
 
@@ -113,6 +114,7 @@ struct AuditAndWarningTests {
         i.hotspotActive = true
         i.audit = InfoPlistAudit(backgroundModes: [], hasLocationUsageDescription: true)
         #expect(kinds(i) == [.hotspotActive, .backgroundModeStripped])
+        #expect(PhoneWarningBuilder.build(i).first { $0.kind == .hotspotActive }?.severity == .info)
 
         i.audit = intact
         i.hotspotActive = false
@@ -137,7 +139,8 @@ struct AuditAndWarningTests {
         i.engineWarnings = ["a", "b"]
         let w = PhoneWarningBuilder.build(i)
         #expect(Set(w.map(\.kind)) == [.listenerFailed, .lowPowerMode, .signingExpiring, .suspended, .engine])
-        #expect(w.first { $0.kind == .listenerFailed }?.message.contains("address in use") == true)
+        #expect(w.first { $0.kind == .listenerFailed }?.message == "Listener failed. Retrying.")
+        #expect(i.listener.lastError == "address in use")
         #expect(w.first { $0.kind == .suspended }?.message.contains("42") == true)
         #expect(Set(w.map(\.id)).count == w.count)
 
@@ -158,23 +161,45 @@ struct AuditAndWarningTests {
         #expect(signing(15) == nil)
         let info = try #require(signing(14))
         #expect(info.severity == .info)
-        #expect(info.message == "Signed until 2030-01-01 UTC, 14 days left. Re-sign and reinstall before then.")
+        #expect(info.message == "Signature ends in 14 days.")
         #expect(try #require(signing(4)).severity == .info)
         #expect(try #require(signing(3)).severity == .warning)
         #expect(try #require(signing(0)).severity == .warning)
-        #expect(try #require(signing(0)).message.contains("less than a day left"))
+        #expect(try #require(signing(0)).message == "Signature ends in under a day. Re-sign.")
         #expect(!(try #require(signing(0)).message.contains("0 days")))
         #expect(try #require(signing(-1)).severity == .critical)
-        #expect(try #require(signing(-1)).message.contains("2030-01-01 UTC"))
+        #expect(try #require(signing(-1)).message == "Signature expired. Re-sign, reinstall.")
         i.signingDaysRemaining = 60
         i.signingUnreadableCertificates = 2
         let note = try #require(PhoneWarningBuilder.build(i).first { $0.id == "signing-unreadable" })
-        #expect(note.severity == .info && note.message.contains("2 signing certificate"))
+        #expect(note.severity == .info && note.message == "Signing date may be wrong.")
         i.signingUnreadableCertificates = 0
         #expect(!PhoneWarningBuilder.build(i).contains { $0.id == "signing-unreadable" })
-        #expect(try #require(signing(1)).message.contains("1 day left"))
+        #expect(try #require(signing(1)).message == "Signature ends in 1 day. Re-sign.")
+        #expect(try #require(signing(3)).message == "Signature ends in 3 days. Re-sign.")
         let dead = try #require(signing(-1))
         #expect(dead.severity == .critical)
-        #expect(dead.message.contains("expired") && dead.message.contains("2030-01-01"))
+        #expect(dead.message.contains("expired"))
+    }
+
+    @Test func mainLinePicksCriticalThenWarningNeverInfoAndFirstWins() {
+        func w(_ s: PhoneWarning.Severity, _ id: String) -> PhoneWarning { PhoneWarning(kind: .engine, severity: s, message: id, id: id) }
+        #expect(PhoneWarningBuilder.mainLine([]) == nil)
+        #expect(PhoneWarningBuilder.mainLine([w(.info, "a")]) == nil)
+        #expect(PhoneWarningBuilder.mainLine([w(.info, "a"), w(.warning, "b")])?.id == "b")
+        #expect(PhoneWarningBuilder.mainLine([w(.warning, "a"), w(.critical, "b"), w(.critical, "c")])?.id == "b")
+        #expect(PhoneWarningBuilder.mainLine([w(.warning, "a"), w(.warning, "b")])?.id == "a")
+    }
+
+    @Test func backgroundModeStrippedIdsAndShortMessages() {
+        var i = WarningInputs()
+        i.audit = InfoPlistAudit(backgroundModes: [], hasLocationUsageDescription: true)
+        let w = PhoneWarningBuilder.build(i).filter { $0.kind == .backgroundModeStripped }
+        #expect(w.map(\.id) == ["bg-" + String(i.audit.findings[0].prefix(40)), "bg-" + String(i.audit.findings[1].prefix(40))])
+        #expect(w.map(\.id) == ["bg-The app has no 'audio' background mode (", "bg-The app has no 'location' background mod"])
+        #expect(w.map(\.message) == ["Audio mode missing. Re-sign the app.", "Location mode missing. Re-sign the app."])
+        i.audit = InfoPlistAudit(backgroundModes: ["audio", "location"], hasLocationUsageDescription: false)
+        let t = PhoneWarningBuilder.build(i).filter { $0.kind == .backgroundModeStripped }
+        #expect(t.map(\.message) == ["Location text missing. Re-sign the app."])
     }
 }

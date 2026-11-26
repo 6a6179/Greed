@@ -11,72 +11,49 @@ struct SecurityView: View {
     @State private var confirmWipe = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Picker("LAN access", selection: lanBinding) {
-                        ForEach(LanAccess.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    if phone.isRunning, phone.security.lanAccess == .open, let left = phone.openLanSecondsRemaining {
-                        LabeledContent("Switches off in", value: Fmt.clock(left)).monospacedDigit()
-                    }
-                } header: {
-                    Text("Who can connect")
-                } footer: {
-                    Text("Off: only your Mac over USB. With token: other devices on your network must prove they hold the pairing token. Open: any device on your private network can use your data plan, and it switches itself off after an hour.")
-                }
-
-                Section {
-                    Picker("Listen on", selection: bindBinding) {
-                        ForEach(BindStrategy.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    Toggle("Block private and local targets", isOn: guardBinding)
-                } header: {
-                    Text("Network")
-                } footer: {
-                    Text("Blocking stops the proxy from being used to reach addresses inside this phone or your home network. Changes apply to the running proxy straight away.")
-                }
-
-                Section {
-                    LabeledContent("Instance", value: String(phone.instanceID.prefix(8)))
-                    Button("Rotate pairing token") { confirmRotate = true }
-                } header: {
-                    Text("Pairing")
-                } footer: {
-                    Text("Rotating invalidates the token other devices were using for LAN access. Your Mac over USB is not affected.")
-                }
-
-                Section {
-                    Button("Wipe all Greed data", role: .destructive) { confirmWipe = true }
-                } footer: {
-                    Text("Stops the proxy, deletes the pairing token, settings and logs, and restores defaults.")
-                }
+        // Each confirmation hangs on the row that asks for it, so the system anchors it there.
+        Form {
+            Picker("LAN access", selection: lanBinding) {
+                ForEach(LanAccess.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .navigationTitle("Security")
             .confirmationDialog("Open LAN access?", isPresented: $confirmOpenLan, titleVisibility: .visible) {
-                Button("Allow for 1 hour", role: .destructive) { phone.updateSecurity { $0.lanAccess = .open } }
+                Button("Allow 1 hour", role: .destructive) { phone.updateSecurity { $0.lanAccess = .open } }
             } message: {
-                Text("Any device on a private network that can reach this phone will be able to browse through your cellular plan, with no password.")
+                Text("Anyone on your network can use your data. Off in 1 hour.")
+            }
+            if phone.isRunning, phone.security.lanAccess == .open, let left = phone.openLanSecondsRemaining {
+                LabeledContent("Off in", value: Fmt.clock(left)).monospacedDigit()
+            }
+            Picker("Listen on", selection: bindBinding) {
+                ForEach(BindStrategy.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .confirmationDialog("Listen on all interfaces?", isPresented: $confirmWildcard, titleVisibility: .visible) {
-                Button("Listen on all interfaces", role: .destructive) { phone.updateSecurity { $0.bindStrategy = .wildcard } }
+                Button("Listen on all", role: .destructive) { phone.updateSecurity { $0.bindStrategy = .wildcard } }
             } message: {
-                Text("Includes the cellular interface. Other checks still refuse public addresses, but it widens what can reach the listener.")
+                Text("Includes cellular. Widens exposure.")
             }
-            .confirmationDialog("Allow private and local targets?", isPresented: $confirmGuardOff, titleVisibility: .visible) {
-                Button("Turn blocking off", role: .destructive) { phone.updateSecurity { $0.targetGuardEnabled = false } }
-            } message: {
-                Text("Clients could then reach services on this phone and on networks it is connected to.")
-            }
-            .confirmationDialog("Rotate pairing token?", isPresented: $confirmRotate, titleVisibility: .visible) {
-                Button("Rotate token", role: .destructive) { phone.rotateToken() }
-            }
-            .confirmationDialog("Wipe all Greed data?", isPresented: $confirmWipe, titleVisibility: .visible) {
-                Button("Wipe data", role: .destructive) { phone.wipeData() }
-            } message: {
-                Text("This cannot be undone.")
-            }
+            Toggle("Block local targets", isOn: guardBinding)
+                .confirmationDialog("Allow local targets?", isPresented: $confirmGuardOff, titleVisibility: .visible) {
+                    Button("Turn blocking off", role: .destructive) { phone.updateSecurity { $0.targetGuardEnabled = false } }
+                } message: {
+                    Text("Clients could reach this phone and your LAN.")
+                }
+            Button("Rotate token") { confirmRotate = true }
+                .confirmationDialog("Rotate token?", isPresented: $confirmRotate, titleVisibility: .visible) {
+                    Button("Rotate", role: .destructive) { phone.rotateToken() }
+                } message: {
+                    Text("Other devices must re-pair. USB is unaffected.")
+                }
+            LabeledContent("Instance", value: String(phone.instanceID.prefix(8)))
+            Button("Wipe data", role: .destructive) { confirmWipe = true }
+                .confirmationDialog("Wipe all Greed data?", isPresented: $confirmWipe, titleVisibility: .visible) {
+                    Button("Wipe", role: .destructive) { phone.wipeData() }
+                } message: {
+                    Text("Deletes token, settings, logs. Cannot be undone.")
+                }
         }
+        .navigationTitle("Security")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var lanBinding: Binding<LanAccess> {

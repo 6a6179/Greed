@@ -15,13 +15,13 @@ enum NoticeAction: Equatable, Sendable {
     var title: String {
         switch self {
         case .dismiss: "Dismiss"
-        case .installHelper: "Install helper…"
-        case .updateHelper: "Update helper…"
+        case .installHelper: "Install…"
+        case .updateHelper: "Update…"
         case .openHelperWindow: "Helper…"
-        case .restoreStaleProxy: "Restore settings"
+        case .restoreStaleProxy: "Restore"
         case .copy(let label, _): label
-        case .switchTo(let mode): "Switch to \(mode.title)"
-        case .retry(let mode): "Try \(mode.title) again"
+        case .switchTo(let mode): "Use \(mode.shortTitle)"
+        case .retry: "Retry"
         }
     }
 }
@@ -71,51 +71,49 @@ enum NoticeFactory {
     static func restoredByHelper(_ record: RestoreRecord?, mode: Mode?) -> Notice {
         guard let record else {
             return Notice(
-                id: "restored", severity: .warning, title: mode.map { "\($0.title) stopped" } ?? "Greed's network settings were switched off",
-                body: "The helper switched it off and put your network back. It kept no record of why.", actions: [.dismiss]
+                id: "restored", severity: .warning, title: mode.map { "\($0.shortTitle) stopped" } ?? "Greed switched off",
+                body: "Network restored. Reason unknown.", actions: [.dismiss]
             )
         }
         return Notice(
             id: "restored", severity: record.reason.isAutomatic ? .warning : .info,
-            title: mode.map { "\($0.title) was switched off" } ?? "Network settings were restored",
+            title: mode.map { "\($0.shortTitle) stopped" } ?? "Network restored",
             body: restoreSummary(record), actions: [.dismiss]
         )
     }
 
     static func connectionLost(_ reason: String, record: RestoreRecord?, mode: Mode) -> Notice {
-        var body = "Greed lost its connection to the helper (\(reason)). The helper restores your network when that happens, so traffic now uses whatever network the Mac has."
+        var body = record == nil ? "Helper connection lost (\(reason)). Restore unconfirmed." : "Helper connection lost."
         if let record { body += " " + restoreSummary(record) }
-        return Notice(id: "connection-lost", severity: .warning, title: "\(mode.title) stopped", body: body, actions: [.dismiss, .retry(mode)])
+        return Notice(id: "connection-lost", severity: .warning, title: "\(mode.shortTitle) stopped", body: body, actions: [.dismiss, .retry(mode)])
     }
 
     static func restoreSummary(_ record: RestoreRecord) -> String {
-        var parts = [reasonText(record.reason)]
         let report = record.report
-        if !report.proxyRestored.isEmpty {
-            parts.append("Proxy settings put back on \(names(report.proxyRestored)).")
+        var parts = [reasonText(record.reason)]
+        parts.append(report.errors.isEmpty ? "Network restored." : "Restore incomplete.")
+        if !report.proxyRestored.isEmpty { parts.append("Proxy restored: \(names(report.proxyRestored)).") }
+        if !report.proxyLeftAlone.isEmpty { parts.append("Left alone (you changed it): \(names(report.proxyLeftAlone)).") }
+        if !report.proxyMissing.isEmpty { parts.append("Gone: \(names(report.proxyMissing)).") }
+        if report.tunnelTornDown { parts.append("Tunnel down.") }
+        if !report.staleStateRemoved.isEmpty {
+            let count = report.staleStateRemoved.count
+            parts.append("Cleared \(count) \(count == 1 ? "entry" : "entries").")
         }
-        if !report.proxyLeftAlone.isEmpty {
-            parts.append("You changed the proxy settings of \(names(report.proxyLeftAlone)) after Greed set them, so Greed left them as they are.")
-        }
-        if !report.proxyMissing.isEmpty {
-            parts.append("\(names(report.proxyMissing)) no longer exists, so there was nothing to put back.")
-        }
-        if report.tunnelTornDown { parts.append("The tunnel was taken down.") }
-        if !report.staleStateRemoved.isEmpty { parts.append("Removed \(report.staleStateRemoved.count) leftover network entries.") }
         if !report.errors.isEmpty { parts.append("Problems: \(report.errors.joined(separator: "; ")).") }
         return parts.joined(separator: " ")
     }
 
     static func reasonText(_ reason: RestoreReason) -> String {
         switch reason {
-        case .clientDisconnected: "The helper saw Greed's connection close, so it restored your network."
-        case .pingTimeout: "Greed stopped answering the helper for \(Int(HelperProtocolInfo.pingTimeoutSeconds)) seconds, so the helper restored your network."
-        case .engineExited: "The tunnel engine exited, so the helper took the tunnel down."
-        case .sigterm: "The helper was asked to stop and restored your network first."
-        case .portOwnershipLost: "Something other than Greed took the local proxy port, so the helper restored your network instead of sending traffic to it."
-        case .bootRecovery: "When the helper started it found proxy settings Greed had left behind and put them back."
-        case .requested: "Restored at your request."
-        case .startFailed: "Switching on failed part-way and was rolled back."
+        case .clientDisconnected: "Greed disconnected."
+        case .pingTimeout: "Greed unresponsive \(Int(HelperProtocolInfo.pingTimeoutSeconds)) s."
+        case .engineExited: "Tunnel engine exited."
+        case .sigterm: "Helper stopped."
+        case .portOwnershipLost: "Proxy port taken."
+        case .bootRecovery: "Leftover settings cleared."
+        case .requested: "Restored."
+        case .startFailed: "Start failed, rolled back."
         }
     }
 
@@ -130,18 +128,18 @@ enum NoticeFactory {
         case .helper(let body): return failed(body, mode: mode)
         case .unreachable(let why):
             return Notice(
-                id: "mode-failed", severity: .error, title: "Cannot reach the helper",
-                body: "\(why). The helper is a root service started by launchd; if it was just installed, it may need a moment. If it is not installed, install it.",
+                id: "mode-failed", severity: .error, title: "Helper unreachable",
+                body: "\(why).",
                 actions: [.openHelperWindow, .dismiss]
             )
         case .versionMismatch(let helper, let client):
             return Notice(
-                id: "mode-failed", severity: .error, title: "Helper version mismatch",
-                body: "The helper is version \(helper) and this app speaks \(client). Update the helper.", actions: [.updateHelper, .dismiss]
+                id: "mode-failed", severity: .error, title: "Helper out of date",
+                body: "Helper v\(helper), app v\(client).", actions: [.updateHelper, .dismiss]
             )
         case .timeout, .disconnected, .notConnected, .protocolViolation:
             return Notice(
-                id: "mode-failed", severity: .error, title: "\(mode.title) did not start", body: "\(error)",
+                id: "mode-failed", severity: .error, title: "\(mode.shortTitle) did not start", body: "\(error)",
                 actions: [.retry(mode), .dismiss]
             )
         }
@@ -152,56 +150,56 @@ enum NoticeFactory {
         case .conflict:
             let list = (body.conflicts ?? []).map(\.detail)
             return Notice(
-                id: "conflict", severity: .error, title: "Something else is in the way of the \(mode.title.lowercased())",
-                body: (list.isEmpty ? [body.message] : list).joined(separator: " ") + " Greed has not changed anything.",
+                id: "conflict", severity: .error, title: "\(mode.shortTitle) blocked",
+                body: (list.isEmpty ? [body.message] : list).joined(separator: " ") + " Nothing changed.",
                 actions: mode == .fullTunnel ? [.switchTo(.systemProxy), .dismiss] : [.dismiss]
             )
         case .verifyFailed:
             return Notice(
-                id: "verify-failed", severity: .error, title: "The tunnel came up but does not work",
-                body: verificationText(body.verification) + " Greed took it down again, so your network is as it was.",
+                id: "verify-failed", severity: .error, title: "Tunnel failed its check",
+                body: "Taken down. " + verificationText(body.verification),
                 actions: [.retry(mode), .dismiss]
             )
         case .noPrimaryService:
             return Notice(
-                id: "no-primary", severity: .error, title: "System proxy needs a Mac network",
-                body: "This Mac has no active network connection to put a proxy on. Switch to Full tunnel?", actions: [.switchTo(.fullTunnel), .dismiss]
+                id: "no-primary", severity: .error, title: "No Mac network",
+                body: "Use Tunnel?", actions: [.switchTo(.fullTunnel), .dismiss]
             )
         case .portNotOwned:
             return Notice(
-                id: "port-not-owned", severity: .error, title: "The local proxy port is not Greed's",
-                body: "The helper found another program listening where Greed's proxy should be, and refused to point your network at it. Quit that program, then try again.",
+                id: "port-not-owned", severity: .error, title: "Proxy port taken",
+                body: "Another program holds it. Quit it, retry.",
                 actions: [.retry(mode), .dismiss]
             )
         case .busy:
             return Notice(
-                id: "busy", severity: .error, title: "The helper is busy",
-                body: "Another Greed session (for example greedctl) is connected to the helper. Only one at a time is allowed.", actions: [.retry(mode), .dismiss]
+                id: "busy", severity: .error, title: "Helper busy",
+                body: "Another client is connected.", actions: [.retry(mode), .dismiss]
             )
         case .unauthorized:
             return Notice(
-                id: "unauthorized", severity: .error, title: "The helper does not accept this user",
-                body: "The helper was installed for another user account. Install it again from this account.", actions: [.installHelper, .dismiss]
+                id: "unauthorized", severity: .error, title: "Helper is for another user",
+                body: "Install it again from this account.", actions: [.installHelper, .dismiss]
             )
         case .versionMismatch, .helloRequired:
             return Notice(
-                id: "mode-failed", severity: .error, title: "Helper version mismatch", body: body.message, actions: [.updateHelper, .dismiss]
+                id: "mode-failed", severity: .error, title: "Helper out of date", body: body.message, actions: [.updateHelper, .dismiss]
             )
         case .wrongMode, .noServices, .backendFailure, .internalError, .badFrame, .frameTooLarge, .badRequest, .unknownVerb, .badParams:
             return Notice(
-                id: "mode-failed", severity: .error, title: "\(mode.title) did not start", body: body.message,
+                id: "mode-failed", severity: .error, title: "\(mode.shortTitle) did not start", body: body.message,
                 actions: [.retry(mode), .dismiss]
             )
         }
     }
 
     static func verificationText(_ v: TunnelVerification?) -> String {
-        guard let v else { return "The helper's own checks failed." }
+        guard let v else { return "Checks failed." }
         var failed: [String] = []
-        if !v.primaryServiceIsGreed { failed.append("macOS did not make Greed's service the primary one") }
-        if !v.firstResolverIsGreed { failed.append("DNS lookups do not go to Greed's resolver first") }
-        if !v.publicRouteUsesTunnel { failed.append("a public address is not routed through the tunnel") }
-        return failed.isEmpty ? "The helper's own checks failed." : "Failed: " + failed.joined(separator: "; ") + "."
+        if !v.primaryServiceIsGreed { failed.append("primary service") }
+        if !v.firstResolverIsGreed { failed.append("DNS") }
+        if !v.publicRouteUsesTunnel { failed.append("public route") }
+        return failed.isEmpty ? "Checks failed." : "Failed: " + failed.joined(separator: ", ") + "."
     }
 
     // MARK: Live conflicts while a mode is up
@@ -209,8 +207,8 @@ enum NoticeFactory {
     static func liveConflict(_ conflicts: [ConflictReport]) -> Notice? {
         guard !conflicts.isEmpty else { return nil }
         return Notice(
-            id: "live-conflict", severity: .error, title: "Something is overriding Greed's network setup",
-            body: conflicts.map(\.detail).joined(separator: " ") + " Traffic may not be going through the iPhone.",
+            id: "live-conflict", severity: .error, title: "Something overrides Greed",
+            body: conflicts.map(\.detail).joined(separator: " ") + " Traffic may bypass the iPhone.",
             actions: [.dismiss]
         )
     }
@@ -218,7 +216,7 @@ enum NoticeFactory {
     static func liveVerification(_ v: TunnelVerification?) -> Notice? {
         guard let v, !v.ok else { return nil }
         return Notice(
-            id: "live-verify", severity: .error, title: "The tunnel is not carrying your traffic",
+            id: "live-verify", severity: .error, title: "Tunnel not carrying traffic",
             body: verificationText(v), actions: [.dismiss]
         )
     }
@@ -236,14 +234,12 @@ enum NoticeFactory {
         let where_ = stale.map { "\($0.serviceName) (\($0.protocols.joined(separator: ", ")))" }.joined(separator: "; ")
         let canRestoreHere = helperUsable && !helperBusy
         var actions: [NoticeAction] = canRestoreHere ? [.restoreStaleProxy] : []
-        if let command { actions.append(.copy(label: "Copy restore command", text: command)) }
+        if let command { actions.append(.copy(label: "Copy command", text: command)) }
         actions.append(.dismiss)
         return Notice(
-            id: "stale-proxy", severity: .warning, title: "A proxy setting still points at Greed",
-            body: "\(where_) sends traffic to 127.0.0.1:\(first.port), but Greed is not proxying the system. Anything using that setting fails until it is cleared."
-                + (canRestoreHere ? "" : helperUsable
-                    ? " Greed is using the helper right now: turn Greed off, then restore this, or use the terminal command that asks for your password."
-                    : " The helper is not available, so restoring takes a terminal command that asks for your password."),
+            id: "stale-proxy", severity: .warning, title: "Stale proxy setting",
+            body: "\(where_) points at port \(first.port). Apps using it fail."
+                + (canRestoreHere ? "" : helperUsable ? " Turn Greed off first." : " Use the Terminal command."),
             actions: actions
         )
     }
@@ -252,14 +248,14 @@ enum NoticeFactory {
         switch setup {
         case .outdated(let v):
             Notice(
-                id: "helper-outdated", severity: .warning, title: "The helper is out of date",
-                body: "Installed helper is version \(v); this app needs \(HelperProtocolInfo.version). System proxy and Full tunnel stay off until it is updated.",
+                id: "helper-outdated", severity: .warning, title: "Helper out of date",
+                body: "v\(v), need v\(HelperProtocolInfo.version).",
                 actions: [.updateHelper, .dismiss]
             )
         case .orphaned(let why):
             Notice(
-                id: "helper-orphaned", severity: .warning, title: "Part of a Greed helper is left on this Mac",
-                body: "\(why.prefix(1).uppercased() + why.dropFirst()). Deleting Greed.app does not remove the helper. Install again to repair it, or uninstall it.",
+                id: "helper-orphaned", severity: .warning, title: "Helper half-installed",
+                body: "\(why.prefix(1).uppercased() + why.dropFirst()). Repair or remove it.",
                 actions: [.openHelperWindow, .dismiss]
             )
         case .notInstalled, .installed, .devOverride:
@@ -269,22 +265,35 @@ enum NoticeFactory {
 
     static func devHelper(path: String) -> Notice {
         Notice(
-            id: "dev-helper", severity: .info, title: "Using a development helper",
-            body: "GREED_HELPER_SOCKET points at \(path). It records what it would do and changes nothing on this Mac.", actions: []
+            id: "dev-helper", severity: .info, title: "Dev helper (dry run)",
+            body: "Changes nothing on this Mac. Socket: \(path).", actions: []
         )
     }
 }
 
-/// What the menu shows about what happens when something goes wrong. Straight from the helper's own table.
+/// What the Helper window says about what happens when something goes wrong. Short fixed lines, one per event of the
+/// helper's own `FailPolicy.table`; the table's longer text stays with the helper and greedctl.
 enum FailPolicyText {
     static func lines(for mode: Mode) -> [String] {
         guard let m = mode.failPolicyMode else { return [] }
-        let events: [(FailPolicy.Event, String)] = [
-            (.phoneUnavailable, "iPhone unavailable"), (.appQuit, "You quit Greed"), (.appCrash, "Greed crashes"),
-            (.helperCrash, "The helper dies"), (.macSleep, "Mac sleeps"),
-        ]
-        return events.compactMap { event, label in FailPolicy.entry(m, event).map { "\(label): \($0.text)" } }
+        var out = FailPolicy.Event.allCases.compactMap { event in FailPolicy.entry(m, event).map { _ in line(m, event) } }
+        out.append("Kill switch off: normal network after \(Int(KillSwitchPolicy.graceSeconds)) s.")
+        return out
     }
 
-    static var killSwitchNote: String { FailPolicy.killSwitchNote }
+    /// The short line for one row of the table.
+    static func line(_ mode: FailPolicy.Mode, _ event: FailPolicy.Event) -> String {
+        switch (mode, event) {
+        case (.tunnel, .phoneUnavailable): "iPhone gone: traffic stops."
+        case (.proxy, .phoneUnavailable): "iPhone gone: apps fail until it returns."
+        case (_, .appQuit): "You quit Greed: network restored."
+        case (_, .appCrash): "Greed crashes: network restored."
+        case (.tunnel, .helperCrash): "Helper dies: tunnel removed."
+        case (.proxy, .helperCrash): "Helper dies: settings stay until it restarts."
+        case (.tunnel, .macSleep): "Mac sleeps: tunnel stays."
+        case (.proxy, .macSleep): "Mac sleeps: settings stay."
+        }
+    }
+
+    static let killSwitchNote = "Kill switch holds only while Greed runs. If it dies, normal network returns."
 }

@@ -24,6 +24,15 @@ extension AppModel {
             helperSetup = detected
             if case .installed = detected { helperCompatible = true }
         }
+        refreshHelperFreshness()
+    }
+
+    /// Compares the installed helper files with the ones in this app. Reads two small files; called when the Helper
+    /// window opens and after an install, not on a timer.
+    func refreshHelperFreshness() {
+        var matches = true
+        if case .installed = helperSetup { matches = HelperFreshness.installedMatches(pins: HelperPinData.pins) }
+        if matches != helperMatchesBundle { helperMatchesBundle = matches }
     }
 
     /// At launch: if the helper restored something on its own since the last run (a boot-time journal replay, after a
@@ -69,9 +78,9 @@ extension AppModel {
                     ))
                 } else {
                     post(Notice(
-                        id: "stale-restore-empty", severity: .warning, title: "The helper had nothing to restore",
-                        body: "It keeps a record of the settings it changed, and has none for these. Clear them in System Settings, under Network, Proxies, or with the terminal command.",
-                        actions: staleRestoreCommand.map { [.copy(label: "Copy restore command", text: $0), .dismiss] } ?? [.dismiss]
+                        id: "stale-restore-empty", severity: .warning, title: "Setting still stale",
+                        body: "The helper has no record of it. Clear it in System Settings > Network > Proxies, or use the command.",
+                        actions: staleRestoreCommand.map { [.copy(label: "Copy command", text: $0), .dismiss] } ?? [.dismiss]
                     ))
                 }
             } catch {

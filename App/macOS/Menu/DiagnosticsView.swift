@@ -10,6 +10,7 @@ struct DiagnosticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 summary
+                alerts
                 counters
                 probeHistory
                 recentProblems
@@ -28,6 +29,7 @@ struct DiagnosticsView: View {
             VStack(alignment: .leading) {
                 Text(p.headline).font(.title3.bold())
                 if let fix = p.fix { Text(fix).foregroundStyle(.secondary) }
+                if let detail = model.snapshot?.detail { Text(detail).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
             }
             Spacer()
             Button("Probe now") { model.probeNow() }.disabled(!model.isOn)
@@ -38,18 +40,49 @@ struct DiagnosticsView: View {
         }
     }
 
+    /// Every notice of every severity, with the full text the popover leaves out.
+    @ViewBuilder
+    private var alerts: some View {
+        let notices = model.notices
+        if !notices.isEmpty {
+            GroupBox("Alerts") {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(notices) { notice in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(notice.title).font(.callout.bold())
+                            Text(notice.body).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            let actions = notice.actions.filter { $0 != .dismiss }.map(\.title)
+                            if !actions.isEmpty {
+                                Text(actions.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
     private var counters: some View {
         GroupBox("Counters") {
             if let s = model.snapshot {
                 Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 4) {
                     section("Mac forwarder")
                     row("Listener", "\(s.forwarder.phase.rawValue) on \(s.forwarder.port.map { "127.0.0.1:\($0)" } ?? "none")")
-                    row("Fast reject", s.forwarder.fastReject ? "on (phone not serving)" : "off")
+                    row("Fast reject", s.forwarder.fastReject ? "on" : "off")
                     row("Sessions", "\(s.forwarder.activeSessions) active, \(s.forwarder.totalSessions) total")
                     row("Rejected at once", "\(s.forwarder.rejectedSessions)")
                     row("Dial failures", "\(s.forwarder.dialFailures)")
                     row("Up", "\(Format.bytes(s.forwarder.bytesUp)), \(Format.rate(s.forwarder.upBytesPerSecond))")
                     row("Down", "\(Format.bytes(s.forwarder.bytesDown)), \(Format.rate(s.forwarder.downBytesPerSecond))")
+                    row("Mode", model.presentation.modeLine ?? model.mode.title)
+                    GridRow {
+                        Text("Egress IP").foregroundStyle(.secondary)
+                        egressRow(canCheck: s.phone != nil)
+                    }
+                    if let error = s.forwarder.lastError { row("Last error", error) }
+                    ForEach(model.presentation.notes, id: \.self) { row("Note", $0) }
                     lanRows(s)
                     helperRows
                     if let phone = s.phone { phoneRows(phone) }
@@ -58,7 +91,7 @@ struct DiagnosticsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(4)
             } else {
-                Text("Turn Greed on to see counters.").foregroundStyle(.secondary).padding(4)
+                Text("Greed is off.").foregroundStyle(.secondary).padding(4)
             }
         }
     }
@@ -76,12 +109,27 @@ struct DiagnosticsView: View {
         if let error = s.lan.lastError { row("LAN note", error) }
         row("Hotspot interfaces", s.lan.hotspotInterfaces.isEmpty ? "none seen" : s.lan.hotspotInterfaces.joined(separator: ", "))
         row("Bypassed Greed", "\(Format.bytes(s.lan.bypassedBytes)) in the last \(s.lan.bypassWindowMinutes) min")
+        if s.phoneAtConnectionLimit { row("Phone connection limit", "reached") }
+    }
+
+    @ViewBuilder
+    private func egressRow(canCheck: Bool) -> some View {
+        HStack(spacing: 6) {
+            switch model.egress {
+            case .idle: Text("not checked").foregroundStyle(.secondary)
+            case .running: ProgressView().controlSize(.small); Text("checking").foregroundStyle(.secondary)
+            case .found(let ip): Text(ip).textSelection(.enabled)
+            case .unavailable(let why): Text(why).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if canCheck && model.egress != .running {
+                Button("Check") { model.runSelftest() }.buttonStyle(.link)
+            }
+        }
     }
 
     @ViewBuilder
     private var helperRows: some View {
         section("Mode and helper")
-        row("Mode", model.mode.title)
         row("Helper", model.helperSetup.summary)
         row("Connected", model.client != nil ? "yes" : "no")
         if let state = model.helperState {
@@ -154,7 +202,7 @@ struct DiagnosticsView: View {
     private var probeHistory: some View {
         GroupBox("Probe history") {
             if model.history.isEmpty {
-                Text("No probes yet.").foregroundStyle(.secondary).padding(4)
+                Text("No probes.").foregroundStyle(.secondary).padding(4)
             } else {
                 Table(model.history.reversed()) {
                     TableColumn("Time") { Text(Format.clock($0.at)).monospacedDigit() }.width(80)

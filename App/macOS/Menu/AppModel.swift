@@ -46,6 +46,8 @@ final class AppModel {
     private(set) var mode = Mode.off
     private(set) var switchingTo: Mode?
     var helperSetup: HelperSetup
+    /// False when the installed helper files are not the ones this app carries: an update would change something.
+    var helperMatchesBundle = true
     var helperCompatible = true
     private(set) var helperVersion: String?
     private(set) var helperState: HelperState?
@@ -83,7 +85,17 @@ final class AppModel {
     var presentation: Presentation {
         .make(Presentation.Input(
             mode: mode, switchingTo: switchingTo, startError: startError, snapshot: snapshot, helperState: helperState,
-            rememberedExpiry: signingMemory.expiry(forDevice: snapshot?.selectedUDID)))
+            rememberedExpiry: signingMemory.expiry(forDevice: snapshot?.selectedUDID), killSwitch: killSwitch))
+    }
+
+    /// One line about a system-wide mode that cannot be switched on, unless the header already says what is wrong.
+    var modeAdvice: ModeAdvice? {
+        ModeAdvice.make(system: availability(of: .systemProxy), tunnel: availability(of: .fullTunnel), glyph: presentation.glyph)
+    }
+
+    /// What the popover may show under the header, most important first.
+    var alerts: [PopoverAlert] {
+        PopoverAlerts.make(presentation: presentation, notices: notices, advice: modeAdvice)
     }
 
     var boundPort: UInt16? { snapshot?.forwarder.port }
@@ -130,6 +142,7 @@ final class AppModel {
             helperSetup = HelperSetup(HelperInstallation.detect())
         }
         bundleHasHelperFiles = HelperPlan.bundleHasFiles(bundle: Bundle.main.bundleURL)
+        refreshHelperFreshness()
     }
 
     /// Called once at launch. `-greed.autostart YES` turns Greed on without a click, for scripted runs; `-greed.mode`
@@ -356,7 +369,7 @@ final class AppModel {
         guard session === current else { return }
         let text: String
         if case LinkForwarder.StartError.noFreePort(let first, let tried, _) = error {
-            text = "Ports \(first) to \(first + UInt16(tried - 1)) are all in use. Close the program using them, then turn Greed on again."
+            text = "Ports \(first)-\(first + UInt16(tried - 1)) are in use. Quit what uses them."
         } else {
             text = "\(error)"
         }
@@ -444,7 +457,7 @@ final class AppModel {
         if isStale(generation) { return }
         if let blocked = refuse(target) { post(blocked); return }
         guard let port = snapshot?.forwarder.port else {
-            post(Notice(id: "mode-failed", severity: .error, title: "\(target.title) did not start", body: "The local proxy is not listening yet.", actions: [.retry(target), .dismiss]))
+            post(Notice(id: "mode-failed", severity: .error, title: "\(target.shortTitle) did not start", body: "The local proxy is not listening yet.", actions: [.retry(target), .dismiss]))
             return
         }
 
@@ -496,7 +509,7 @@ final class AppModel {
         case nil: break
         }
         actions.append(.dismiss)
-        return Notice(id: "unavailable", severity: .warning, title: "\(target.title) is not available", body: reason, actions: actions)
+        return Notice(id: "unavailable", severity: .warning, title: "\(target.shortTitle) unavailable", body: reason, actions: actions)
     }
 
     private func waitForPhoneVerdict(generation: Int) async {
@@ -759,7 +772,7 @@ final class AppModel {
             select(target)
         case .installHelper: prepareHelperPlan(.install)
         case .updateHelper: prepareHelperPlan(.update)
-        case .openHelperWindow: prepareHelperPlan(helperSetup == .notInstalled ? .install : .uninstall)
+        case .openHelperWindow: prepareHelperPlan(HelperPlan.kinds(for: helperSetup, installedMatches: helperMatchesBundle).first ?? .install)
         }
     }
 }

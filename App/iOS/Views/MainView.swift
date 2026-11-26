@@ -4,129 +4,120 @@ import GreedProtocol
 
 struct MainView: View {
     @Environment(PhoneController.self) private var phone
+    @State private var showDetails = false
 
     var body: some View {
         NavigationStack {
-            List {
-                Section { hero }
-                    .listRowBackground(Color.clear)
-                if !phone.warnings.isEmpty {
-                    Section("Needs attention") {
-                        ForEach(phone.warnings) { WarningRow(warning: $0) }
-                    }
+            VStack(spacing: 20) {
+                Image(systemName: phone.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
+                    .font(.system(size: 44))
+                    .foregroundStyle(phone.isRunning ? Color.green : Color.secondary)
+                    .symbolEffect(.pulse, isActive: phone.isRunning)
+                    .accessibilityHidden(true)
+                Text(stateWord)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(stateColor)
+                    .accessibilityLabel(stateLabel)
+                Button {
+                    if phone.isRunning || phone.isStarting { phone.stop() } else { phone.start() }
+                } label: {
+                    Text(phone.isRunning || phone.isStarting ? "Stop" : "Start")
+                        .font(.title3.weight(.semibold))
+                        .frame(maxWidth: .infinity)
                 }
-                Section("Link") {
-                    LabeledContent("Listener", value: listenerText)
-                    LabeledContent("Cellular", value: cellularText)
-                    if phone.isRunning {
-                        LabeledContent("Uptime", value: Fmt.duration(phone.uptimeSeconds))
-                    }
-                }
-                Section("Traffic") {
-                    LabeledContent {
-                        Text("\(Fmt.rate(phone.upBytesPerSecond))  (\(Fmt.bytes(phone.bytesUp)))").monospacedDigit()
-                    } label: { Label("Up", systemImage: "arrow.up") }
-                    LabeledContent {
-                        Text("\(Fmt.rate(phone.downBytesPerSecond))  (\(Fmt.bytes(phone.bytesDown)))").monospacedDigit()
-                    } label: { Label("Down", systemImage: "arrow.down") }
-                    LabeledContent("Sessions", value: "\(phone.sessions.active) active, \(phone.sessions.total) total")
-                    if phone.sessions.refused > 0 {
-                        LabeledContent("Refused", value: "\(phone.sessions.refused)")
-                        Text("Diagnostics shows why.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Section {
-                    KeepaliveRow(title: "Stay awake", icon: "sun.max", status: phone.keepalive.status.foregroundHold)
-                    KeepaliveRow(title: "Silent audio", icon: "speaker.wave.1", status: phone.keepalive.status.silentAudio)
-                    KeepaliveRow(title: "Location", icon: "location", status: phone.keepalive.status.location)
-                } header: {
-                    Text("Keep running in background")
-                } footer: {
-                    if phone.launch.smoke {
-                        Text("Smoke mode: keep-alive layers are disabled.")
-                    } else {
-                        Text("Layers can be changed in the Lab tab.")
-                    }
-                }
-                if phone.isRunning {
-                    Section {
-                        Button {
-                            phone.keepalive.awake.showOverlay()
-                        } label: {
-                            Label("Dim screen", systemImage: "moon.fill")
-                        }
-                        .disabled(!canDim)
-                    } footer: {
-                        Text(canDim ? "Shows a black screen to save power while Greed keeps running. Tap to wake." : "Turn on Hold screen on, or Stay awake while charging, in the Lab tab to use the dim screen.")
-                    }
-                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.extraLarge)
+                .tint(phone.isRunning || phone.isStarting ? .red : .accentColor)
+                .accessibilityLabel(phone.isRunning || phone.isStarting ? "Stop proxy" : "Start proxy")
+                line
             }
-            .navigationTitle("Greed")
+            .padding(.horizontal, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showDetails = true } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .overlay(alignment: .topTrailing) {
+                                if showsInfoDot {
+                                    Circle().fill(Color.blue).frame(width: 8, height: 8).offset(x: 3, y: -3)
+                                }
+                            }
+                    }
+                    .accessibilityLabel("Details")
+                }
+            }
+            .sheet(isPresented: $showDetails) { DetailsView() }
         }
     }
 
-    private var hero: some View {
-        VStack(spacing: 12) {
-            Image(systemName: phone.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
-                .font(.system(size: 44))
-                .foregroundStyle(phone.isRunning ? Color.green : Color.secondary)
-                .symbolEffect(.pulse, isActive: phone.isRunning)
-                .accessibilityHidden(true)
-            Text(headline).font(.title2.bold()).multilineTextAlignment(.center)
-            if let error = phone.startError {
-                Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
-            }
-            Button {
-                if phone.isRunning || phone.isStarting { phone.stop() } else { phone.start() }
-            } label: {
-                Text(phone.isRunning || phone.isStarting ? "Stop" : "Start")
-                    .font(.title3.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.extraLarge)
-            .tint(phone.isRunning || phone.isStarting ? .red : .accentColor)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+    // MARK: State word
+
+    private var mainWarning: PhoneWarning? { PhoneWarningBuilder.mainLine(phone.warnings) }
+
+    private var showsInfoDot: Bool {
+        mainWarning == nil && phone.startError == nil && phone.warnings.contains { $0.severity == .info }
     }
 
-    private var canDim: Bool {
-        !phone.launch.smoke && (phone.lab.keepalive.foregroundHold || phone.lab.keepalive.stayAwakeWhileCharging)
-    }
-
-    private var headline: String {
+    private var stateWord: String {
         if phone.isStarting { return "Starting" }
-        guard phone.isRunning else { return "Stopped" }
+        guard phone.isRunning else { return "Off" }
         switch phone.listener.state {
-        case .ready:
-            return phone.listener.port.map { "Serving on port \($0)" } ?? "Serving"
-        case .failed: return "Listener failed"
-        default: return "Starting listener"
+        case .ready: return "On"
+        case .failed: return "Failed"
+        default: return "Starting"
         }
     }
 
-    private var listenerText: String {
-        var text = phone.listener.state.rawValue.capitalized
-        if phone.listener.state == .ready { text += ", " + phone.listener.bindStrategy.title.lowercased() }
-        if phone.listener.restarts > 0 { text += ", \(phone.listener.restarts) restart(s)" }
-        return text
+    private var stateLabel: String {
+        if phone.isStarting { return "Greed is starting" }
+        guard phone.isRunning else { return "Greed is off" }
+        switch phone.listener.state {
+        case .ready: return "Greed is on"
+        case .failed: return "Listener failed"
+        default: return "Greed is starting"
+        }
     }
 
-    private var cellularText: String {
-        if phone.isSimulator && phone.lab.egressPolicy == .systemDefault { return "Not used (simulator)" }
-        switch phone.cellular.status {
-        case .satisfied: return "Available" + (phone.cellular.interfaceName.map { " on \($0)" } ?? "")
-        case .unsatisfied: return "Unavailable"
-        case .requiresConnection: return "Needs connection"
-        case .unknown: return phone.isRunning ? "Checking" : "Not checked"
+    private var stateColor: Color {
+        if phone.startError != nil || mainWarning?.severity == .critical { return .red }
+        if phone.isStarting { return .orange }
+        guard phone.isRunning else { return .secondary }
+        switch phone.listener.state {
+        case .ready: return .green
+        case .failed: return .red
+        default: return .orange
+        }
+    }
+
+    // MARK: The one line
+
+    @ViewBuilder
+    private var line: some View {
+        if let error = phone.startError {
+            Text(error)
+                .font(.footnote).foregroundStyle(.red)
+                .multilineTextAlignment(.center).lineLimit(2)
+        } else if let warning = mainWarning {
+            Text(warning.message)
+                .font(.footnote)
+                .foregroundStyle(warning.severity == .critical ? Color.red : Color.orange)
+                .multilineTextAlignment(.center).lineLimit(2)
+                .contentShape(Rectangle())
+                .onTapGesture { showDetails = true }
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Opens Details")
+        } else if phone.isRunning, phone.upBytesPerSecond > 0 || phone.downBytesPerSecond > 0 {
+            Text("↓ \(Fmt.rate(phone.downBytesPerSecond))  ↑ \(Fmt.rate(phone.upBytesPerSecond))")
+                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                .accessibilityLabel("Down \(Fmt.rate(phone.downBytesPerSecond)), up \(Fmt.rate(phone.upBytesPerSecond))")
         }
     }
 }
 
-private struct WarningRow: View {
+struct WarningRow: View {
     let warning: PhoneWarning
 
     var body: some View {
@@ -151,37 +142,6 @@ private struct WarningRow: View {
         case .info: .blue
         case .warning: .orange
         case .critical: .red
-        }
-    }
-}
-
-private struct KeepaliveRow: View {
-    let title: String
-    let icon: String
-    let status: KeepaliveLayerStatus
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            LabeledContent {
-                Text(status.enabled ? status.phase.title : "Off")
-                    .foregroundStyle(color)
-            } label: {
-                Label(title, systemImage: icon)
-            }
-            if status.enabled, let detail = status.detail {
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var color: Color {
-        guard status.enabled else { return .secondary }
-        switch status.phase {
-        case .running: return .green
-        case .starting, .interrupted: return .orange
-        case .failed, .unavailable: return .red
-        case .off: return .secondary
         }
     }
 }

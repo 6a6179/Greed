@@ -16,6 +16,16 @@ enum Mode: String, CaseIterable, Equatable, Sendable {
         }
     }
 
+    /// The word on a mode button. `title` is the full name, which notice titles and accessibility labels use.
+    var shortTitle: String {
+        switch self {
+        case .off: "Off"
+        case .direct: "Direct"
+        case .systemProxy: "System"
+        case .fullTunnel: "Tunnel"
+        }
+    }
+
     /// Modes that change the Mac's network and so need the root helper.
     var needsHelper: Bool { self == .systemProxy || self == .fullTunnel }
 
@@ -62,6 +72,17 @@ enum HelperSetup: Equatable, Sendable {
         switch self {
         case .devOverride, .installed: true
         case .notInstalled, .outdated, .orphaned: false
+        }
+    }
+
+    /// The short word for the Helper window and the menu. `summary` keeps the version, for Diagnostics.
+    var status: String {
+        switch self {
+        case .devOverride: "Dev helper (dry run)"
+        case .notInstalled: "Not installed"
+        case .installed: "Installed"
+        case .outdated: "Update needed"
+        case .orphaned: "Half-installed"
         }
     }
 
@@ -130,26 +151,17 @@ enum ModeRules {
         case .devOverride:
             break
         case .notInstalled:
-            let why = mode == .systemProxy
-                ? "System proxy changes your network settings, which takes the Greed helper. It is not installed."
-                : "Full tunnel creates a network interface and routes, which takes the Greed helper. It is not installed."
-            return .unavailable(reason: why, action: context.bundleHasHelperFiles ? .installHelper : nil)
-        case .outdated(let version):
-            return .unavailable(
-                reason: "The installed helper is version \(version) but this app speaks \(HelperProtocolInfo.version). Update it first.",
-                action: context.bundleHasHelperFiles ? .updateHelper : nil
-            )
-        case .orphaned(let why):
-            return .unavailable(
-                reason: "A half-installed helper is on this Mac (\(why)). Repair it by installing again, or remove it.",
-                action: context.bundleHasHelperFiles ? .repairHelper : nil
-            )
+            return .unavailable(reason: "Needs helper", action: context.bundleHasHelperFiles ? .installHelper : nil)
+        case .outdated:
+            return .unavailable(reason: "Helper out of date", action: context.bundleHasHelperFiles ? .updateHelper : nil)
+        case .orphaned:
+            return .unavailable(reason: "Helper half-installed", action: context.bundleHasHelperFiles ? .repairHelper : nil)
         case .installed:
             break
         }
         if !context.helperCompatible {
             return .unavailable(
-                reason: "The running helper speaks a different protocol version than this app. Update the helper.",
+                reason: "Helper out of date",
                 action: context.bundleHasHelperFiles ? .updateHelper : nil
             )
         }
@@ -157,16 +169,16 @@ enum ModeRules {
         // With a development helper the Mac facts describe the real Mac, not the one the helper pretends to manage.
         if !isDev(context.helper) {
             if mode == .systemProxy, !context.mac.hasPrimaryService {
-                return .unavailable(reason: "System proxy needs a Mac network. Switch to Full tunnel?", action: .switchTo(.fullTunnel))
+                return .unavailable(reason: "No Mac network", action: .switchTo(.fullTunnel))
             }
             if mode == .fullTunnel, let conflict = context.mac.conflicts.first {
-                return .unavailable(reason: "Full tunnel cannot work right now. \(conflict.detail)", action: .switchTo(.systemProxy))
+                return .unavailable(reason: "Tunnel blocked: \(conflict.detail)", action: .switchTo(.systemProxy))
             }
         }
 
         if case .notServing(let headline, let fix) = context.phone {
             let tail = fix.map { " \($0)" } ?? ""
-            return .unavailable(reason: "\(headline).\(tail) Turning this on now would cut the Mac off from the network.", action: nil)
+            return .unavailable(reason: "\(headline).\(tail)", action: nil)
         }
         return .available
     }
@@ -185,6 +197,22 @@ enum ModeRules {
         case .connecting, .off: return .unknown
         case .problem: return .notServing(headline: health.headline, fix: health.fix)
         }
+    }
+}
+
+/// The one line of advice the popover can give about the modes that cannot be switched on: the first unavailable one's
+/// reason and fix.
+struct ModeAdvice: Equatable, Sendable {
+    var text: String
+    var action: SuggestedAction?
+
+    /// Nil when the header already says what is wrong (`glyph == .problem`) or both system-wide modes are available.
+    static func make(system: Availability, tunnel: Availability, glyph: Glyph) -> ModeAdvice? {
+        guard glyph != .problem else { return nil }
+        for availability in [system, tunnel] {
+            if case .unavailable(let reason, let action) = availability { return ModeAdvice(text: reason, action: action) }
+        }
+        return nil
     }
 }
 

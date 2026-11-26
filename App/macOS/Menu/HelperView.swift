@@ -7,38 +7,45 @@ struct HelperView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 status
                 if !model.canChangeHelper {
-                    Label("A development helper is in use. Nothing here applies to it: it is a dry-run process, not an installation.", systemImage: "info.circle")
-                        .foregroundStyle(.secondary)
+                    Text("Dev helper (dry run). Nothing to install.").foregroundStyle(.secondary)
                 } else {
-                    kindPicker
+                    details
+                    if HelperPlan.kinds(for: model.helperSetup, installedMatches: model.helperMatchesBundle).count > 1 { kindPicker }
                     if let plan = model.helperPlan {
                         planView(plan)
                     } else if let problem = model.helperPlanProblem {
                         Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    } else {
-                        Text("Choose what to do above.").foregroundStyle(.secondary)
                     }
                     operationStatus
                 }
-                failPolicyTable
+                failPolicy
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 560, minHeight: 560)
+        .frame(minWidth: 480, minHeight: 380)
         .onAppear {
             model.redetectHelper()
-            if model.helperPlan == nil, model.helperPlanProblem == nil, model.canChangeHelper {
-                model.prepareHelperPlan(model.helperSetup == .notInstalled ? .install : .uninstall)
+            // Open on the action that fits the setup: a plan left over from before an install or removal does not.
+            let kinds = HelperPlan.kinds(for: model.helperSetup, installedMatches: model.helperMatchesBundle)
+            guard model.canChangeHelper, let first = kinds.first else { return }
+            if let plan = model.helperPlan {
+                if !kinds.contains(plan.kind) { model.prepareHelperPlan(first) }
+            } else if model.helperPlanProblem == nil {
+                model.prepareHelperPlan(first)
             }
         }
     }
 
     private var status: some View {
-        GroupBox("Helper status") {
+        Text(HelperPlan.status(for: model.helperSetup, installedMatches: model.helperMatchesBundle)).font(.headline)
+    }
+
+    private var details: some View {
+        DisclosureGroup("Details") {
             Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 4) {
                 row("Installed", model.helperSetup.summary)
                 row("Connected", model.client != nil ? "yes\(model.helperVersion.map { ", version \($0)" } ?? "")" : "no")
@@ -46,21 +53,30 @@ struct HelperView: View {
                 row("Helper files in this app", model.bundleHasHelperFiles ? "yes" : "no (build with make mac)")
             }
             .font(.callout)
-            .padding(4)
+            .padding(.top, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var kindPicker: some View {
         Picker("Action", selection: Binding(
-            get: { model.helperPlan?.kind ?? .install },
+            get: { model.helperPlan?.kind ?? HelperPlan.kinds(for: model.helperSetup, installedMatches: model.helperMatchesBundle).first ?? .install },
             set: { model.prepareHelperPlan($0) }
         )) {
-            Text("Install").tag(HelperPlan.Kind.install)
-            Text("Update").tag(HelperPlan.Kind.update)
-            Text("Uninstall").tag(HelperPlan.Kind.uninstall)
+            ForEach(HelperPlan.kinds(for: model.helperSetup, installedMatches: model.helperMatchesBundle), id: \.self) { kind in
+                Text(label(kind)).tag(kind)
+            }
         }
         .pickerStyle(.segmented)
+        .labelsHidden()
+    }
+
+    private func label(_ kind: HelperPlan.Kind) -> String {
+        switch kind {
+        case .install: if case .orphaned = model.helperSetup { "Repair" } else { "Install" }
+        case .update: "Update"
+        case .uninstall: "Uninstall"
+        }
     }
 
     private func planView(_ plan: HelperPlan) -> some View {
@@ -69,7 +85,7 @@ struct HelperView: View {
             ForEach(plan.explanation, id: \.self) { line in
                 Text(line).fixedSize(horizontal: false, vertical: true)
             }
-            GroupBox(plan.kind == .uninstall ? "What is removed" : "What is installed, and where") {
+            DisclosureGroup("Files", isExpanded: .constant(true)) {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(plan.items, id: \.path) { item in
                         VStack(alignment: .leading, spacing: 0) {
@@ -78,15 +94,14 @@ struct HelperView: View {
                         }
                     }
                 }
-                .padding(4)
+                .padding(.top, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            GroupBox("The command") {
+            DisclosureGroup("Command") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("/bin/sh " + plan.shellArguments.map(AdminCommand.shellQuoted).joined(separator: " "))
                         .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    Text("This is the whole command macOS runs as root. It comes from this app's own Contents folder.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Runs as root.").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button("Show every step (no changes)") { model.loadDryRun() }
                         if let output = model.helperDryRun {
@@ -101,15 +116,15 @@ struct HelperView: View {
                         .frame(height: 170)
                     }
                 }
-                .padding(4)
+                .padding(.top, 4)
             }
             HStack {
-                Button(plan.kind == .uninstall ? "Remove helper…" : plan.kind == .update ? "Update helper…" : "Install helper…") {
+                Button(plan.kind == .uninstall ? "Remove…" : plan.kind == .update ? "Update…" : "Install…") {
                     model.runHelperOperation()
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(isRunning)
-                Text("macOS asks for an administrator password next.").font(.caption).foregroundStyle(.secondary)
+                Text("Asks for your password.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -128,8 +143,8 @@ struct HelperView: View {
         }
     }
 
-    private var failPolicyTable: some View {
-        GroupBox("What happens when something goes wrong") {
+    private var failPolicy: some View {
+        DisclosureGroup("If something fails") {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach([Mode.systemProxy, Mode.fullTunnel], id: \.self) { mode in
                     VStack(alignment: .leading, spacing: 3) {
@@ -139,7 +154,7 @@ struct HelperView: View {
                 }
                 Text(FailPolicyText.killSwitchNote).font(.caption).foregroundStyle(.secondary)
             }
-            .padding(4)
+            .padding(.top, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

@@ -111,25 +111,25 @@ struct HelperPlan: Equatable, Sendable {
         case modified(String)
         var description: String {
             switch self {
-            case .missing(let what): "This copy of Greed has no \(what). Build the app with `make mac`, which bundles the helper files."
+            case .missing(let what): "No \(what). Build with make mac."
             case .invalid(let why): why
             case .notPinned:
-                "This build of Greed does not carry the fingerprints of its helper files (it was not built with `make mac`), so it will not run them as root. Build with `make mac`, or install from Terminal with `sudo scripts/install-helper.sh <Greed.app>/Contents/Helpers $(id -u)` after reading the script."
+                "Not built with make mac. Build it that way, or use sudo scripts/install-helper.sh."
             case .modified(let what):
-                "\(what) in this copy of Greed is not the file it was built with, so it will not be run as root. Download Greed again."
+                "\(what) was modified. Download Greed again."
             }
         }
     }
 
     static let installedItems: [InstallItem] = [
-        InstallItem(path: HelperPaths.helperBinary, what: "The helper program (greedd). Runs as root, started by launchd."),
-        InstallItem(path: HelperPaths.tunBinary, what: "The tunnel engine (greed-tun). Started by the helper, drops to an unprivileged user."),
-        InstallItem(path: HelperPaths.daemonPlist, what: "The launchd job that starts the helper when Greed connects, and once at boot to undo anything left behind."),
-        InstallItem(path: HelperPaths.helperConfig, what: "Which user may talk to the helper, and its version."),
-        InstallItem(path: HelperPaths.socket, what: "The socket Greed talks to the helper over. Created by launchd, readable only by you."),
-        InstallItem(path: HelperPaths.logFile, what: "The helper's log."),
-        InstallItem(path: HelperPaths.journal, what: "Written only while System proxy is on: your original proxy settings, so they can be put back."),
-        InstallItem(path: HelperPaths.restoreRecord, what: "Written when the helper puts your network back on its own: why it did, so Greed can tell you."),
+        InstallItem(path: HelperPaths.helperBinary, what: "Helper, runs as root"),
+        InstallItem(path: HelperPaths.tunBinary, what: "Tunnel engine, unprivileged"),
+        InstallItem(path: HelperPaths.daemonPlist, what: "launchd job"),
+        InstallItem(path: HelperPaths.helperConfig, what: "Allowed user and version"),
+        InstallItem(path: HelperPaths.socket, what: "Socket, owner only"),
+        InstallItem(path: HelperPaths.logFile, what: "Helper log"),
+        InstallItem(path: HelperPaths.journal, what: "Original proxy settings"),
+        InstallItem(path: HelperPaths.restoreRecord, what: "Last restore reason"),
     ]
 
     /// True when the bundle holds the helper binaries, whether or not this build can vouch for them.
@@ -147,7 +147,7 @@ struct HelperPlan: Equatable, Sendable {
         exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
         digest: (String) -> String? = { HelperDigest.sha256(path: $0) }
     ) throws -> HelperPlan {
-        guard uid != 0 else { throw Problem.invalid("The helper cannot be installed for root; run Greed as your own user.") }
+        guard uid != 0 else { throw Problem.invalid("Run Greed as your own user.") }
         let helpers = bundle.appendingPathComponent("Contents/Helpers", isDirectory: true).path
         let script = kind == .uninstall ? "uninstall-helper.sh" : "install-helper.sh"
         if kind != .uninstall {
@@ -200,22 +200,52 @@ struct HelperPlan: Equatable, Sendable {
         }
     }
 
-    /// Plain-language explanation shown before the password prompt.
+    /// Shown before the password prompt: what the helper is, who can use it, and that it puts the network back.
     var explanation: [String] {
         switch kind {
         case .install, .update:
             [
-                "System proxy and Full tunnel change settings only an administrator can change, so they go through a small helper that runs as root.",
-                "macOS will ask for your administrator password once. This one step copies the files below into /Library and starts the helper with launchd.",
-                "Only your user account (uid \(uid)) can talk to the helper. It can do three things: set proxy settings, create the tunnel interface and routes, and put everything back. It runs only a fixed set of system tools (ifconfig, route, dscacheutil, killall) and never anything you or a website give it.",
-                "It puts your network back when Greed quits, crashes or stops answering. Deleting Greed.app does not remove it; use Uninstall helper first.",
+                kind == .update
+                    ? "Replaces the root helper (greedd) and tunnel engine in /Library."
+                    : "Installs a root helper (greedd) and a tunnel engine in /Library.",
+                "Only your account (uid \(uid)) can use it. It sets proxy and tunnel settings, nothing else.",
+                "It restores your network if Greed quits or crashes. Deleting Greed.app leaves it installed.",
             ]
         case .uninstall:
             [
-                "The helper first restores your network settings, then stops and removes everything listed below.",
-                "If the helper is running and answering, it removes itself and no password is needed. If it is not, macOS asks for your administrator password and runs the uninstall script.",
+                "Restores your network, then removes the files below.",
+                "No password needed if the helper is running.",
             ]
         }
+    }
+
+    /// The actions the Helper window offers for a setup. The first is the default, preselected when no plan is prepared.
+    /// `installedMatches` says whether the helper files on disk are the ones this build carries. A helper keeps its
+    /// version across builds, so an installed helper of the right version can still be an older build: then Update is
+    /// offered, and offered first.
+    static func kinds(for setup: HelperSetup, installedMatches: Bool = true) -> [Kind] {
+        switch setup {
+        case .notInstalled: [.install]
+        case .installed: installedMatches ? [.uninstall] : [.update, .uninstall]
+        case .outdated: [.update, .uninstall]
+        case .orphaned: [.install, .uninstall]
+        case .devOverride: []
+        }
+    }
+
+    /// The Helper window's status word.
+    static func status(for setup: HelperSetup, installedMatches: Bool) -> String {
+        if case .installed = setup, !installedMatches { return "Update available" }
+        return setup.status
+    }
+}
+
+enum HelperFreshness {
+    /// Whether the installed helper and engine are byte for byte the ones this build carries. A build with no pins has
+    /// nothing to offer, so it counts as matching. An installed file that cannot be read counts as different.
+    static func installedMatches(pins: HelperPins?, digest: (String) -> String? = { HelperDigest.sha256(path: $0) }) -> Bool {
+        guard let pins, pins.isWellFormed else { return true }
+        return digest(HelperPaths.helperBinary) == pins.greedd && digest(HelperPaths.tunBinary) == pins.greedTun
     }
 }
 

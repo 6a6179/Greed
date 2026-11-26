@@ -7,83 +7,84 @@ struct DiagnosticsView: View {
     @State private var includeSpeed = false
     @State private var exportURL: URL?
     @State private var exportError: String?
+    @State private var confirmExport = false
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Button {
-                        Task { await phone.runSelftest(options: SelftestOptions(includeSpeed: includeSpeed)) }
-                    } label: {
-                        HStack {
-                            Label("Run self-test", systemImage: "play.circle")
-                            if phone.isRunningSelftest { Spacer(); ProgressView() }
-                        }
-                    }
-                    .disabled(phone.isRunningSelftest)
-                    Toggle("Include speed test", isOn: $includeSpeed)
-                } footer: {
-                    Text(includeSpeed ? "Downloads up to \(SelftestOptions().speedBytes / 1_000_000) MB over the selected path, which counts against your cellular data." : "Checks which network each connection really uses and what public address it shows.")
-                }
-
-                if let report = phone.lastSelftest { reportSections(report) }
-
-                Section("Session") {
-                    LabeledContent("Uptime", value: phone.isRunning ? Fmt.duration(phone.uptimeSeconds) : "Stopped")
-                    LabeledContent("Suspensions", value: "\(phone.suspensionCount)")
-                    LabeledContent("Device sleeps", value: "\(phone.deviceSleepCount)")
-                    if let gap = phone.lastSuspensionGapSeconds {
-                        LabeledContent("Last gap", value: Fmt.duration(gap))
-                    }
-                    ForEach(phone.suspensions.suffix(5).reversed()) { r in
-                        LabeledContent(r.at.formatted(date: .omitted, time: .standard),
-                                       value: (r.deviceSlept ? "Device slept " : "Suspended ") + Fmt.duration(r.gapSeconds))
-                            .font(.footnote)
+        List {
+            Section {
+                Button {
+                    Task { await phone.runSelftest(options: SelftestOptions(includeSpeed: includeSpeed)) }
+                } label: {
+                    HStack {
+                        Label("Run self-test", systemImage: "play.circle")
+                        if phone.isRunningSelftest { Spacer(); ProgressView() }
                     }
                 }
+                .disabled(phone.isRunningSelftest)
+                Toggle(includeSpeed ? "Speed test (uses data)" : "Speed test", isOn: $includeSpeed)
+            }
 
-                if phone.sessions.refused > 0 {
-                    Section {
-                        ForEach(RefusalSummary.lines(phone.sessions), id: \.text) { line in
-                            LabeledContent(line.text, value: "\(line.count)")
-                            if !line.detail.isEmpty {
-                                Text(line.detail.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                    } header: {
-                        Text("Refused connections")
-                    } footer: {
-                        Text("Counted since the app started.")
-                    }
+            if let report = phone.lastSelftest { reportSections(report) }
+
+            Section("Session") {
+                LabeledContent("Uptime", value: phone.isRunning ? Fmt.duration(phone.uptimeSeconds) : "Stopped")
+                LabeledContent("Suspensions", value: "\(phone.suspensionCount)")
+                LabeledContent("Device sleeps", value: "\(phone.deviceSleepCount)")
+                if let gap = phone.lastSuspensionGapSeconds {
+                    LabeledContent("Last gap", value: Fmt.duration(gap))
                 }
-
-                Section("Device") {
-                    LabeledContent("Previous exit", value: phone.journal.previousExit.rawValue)
-                    LabeledContent("Battery", value: phone.journal.batteryDescription)
-                    LabeledContent("Thermal", value: phone.journal.thermalState.capitalized)
-                    LabeledContent("Low Power Mode", value: phone.journal.lowPowerMode ? "On" : "Off")
-                    LabeledContent("Memory warnings", value: "\(phone.journal.memoryWarningCount)")
-                    LabeledContent("Hotspot", value: phone.hotspotActive ? "On" : "Off")
-                    if !phone.egressInterfaces.isEmpty {
-                        LabeledContent("Egress used", value: phone.egressInterfaces.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
-                    }
-                }
-
-                Section {
-                    if let url = exportURL {
-                        ShareLink(item: url) { Label("Share log", systemImage: "square.and.arrow.up") }
-                    }
-                    Button { prepareExport() } label: {
-                        Label(exportURL == nil ? "Prepare log export" : "Refresh log export", systemImage: "doc.text")
-                    }
-                    if let exportError { Text(exportError).font(.footnote).foregroundStyle(.red) }
-                } header: {
-                    Text("Log")
-                } footer: {
-                    Text(LogExport.warning)
+                ForEach(phone.suspensions.suffix(5).reversed()) { r in
+                    LabeledContent(r.at.formatted(date: .omitted, time: .standard),
+                                   value: (r.deviceSlept ? "Device slept " : "Suspended ") + Fmt.duration(r.gapSeconds))
+                        .font(.footnote)
                 }
             }
-            .navigationTitle("Diagnostics")
+
+            if phone.sessions.refused > 0 {
+                Section {
+                    ForEach(RefusalSummary.lines(phone.sessions), id: \.text) { line in
+                        LabeledContent(line.text, value: "\(line.count)")
+                        if !line.detail.isEmpty {
+                            Text(line.detail.joined(separator: ", ")).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Refused")
+                }
+            }
+
+            Section("Device") {
+                LabeledContent("Previous exit", value: phone.journal.previousExit.rawValue)
+                LabeledContent("Battery", value: phone.journal.batteryDescription)
+                LabeledContent("Thermal", value: phone.journal.thermalState.capitalized)
+                LabeledContent("Low Power Mode", value: phone.journal.lowPowerMode ? "On" : "Off")
+                LabeledContent("Memory warnings", value: "\(phone.journal.memoryWarningCount)")
+                LabeledContent("Hotspot", value: phone.hotspotActive ? "On" : "Off")
+                if let error = phone.listener.lastError { LabeledContent("Listener error", value: error) }
+                if let reason = phone.cellular.unsatisfiedReason { LabeledContent("Cellular reason", value: reason) }
+                if !phone.egressInterfaces.isEmpty {
+                    LabeledContent("Egress used", value: phone.egressInterfaces.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+                }
+            }
+
+            Section {
+                if let url = exportURL {
+                    ShareLink(item: url) { Label("Share log", systemImage: "square.and.arrow.up") }
+                }
+                Button { confirmExport = true } label: {
+                    Label(exportURL == nil ? "Prepare log export" : "Refresh log export", systemImage: "doc.text")
+                }
+                if let exportError { Text(exportError).font(.footnote).foregroundStyle(.red) }
+            } header: {
+                Text("Log")
+            }
+        }
+        .navigationTitle("Diagnostics")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Share log?", isPresented: $confirmExport, titleVisibility: .visible) {
+            Button("Prepare") { prepareExport() }
+        } message: {
+            Text("Contains your public IP.")
         }
     }
 
@@ -112,11 +113,11 @@ struct DiagnosticsView: View {
                 LabeledContent("NAT64", value: n.ok ? (n.prefix ?? "No prefix") : (n.error ?? "Failed"))
             }
             if let s = r.speed {
-                LabeledContent("Speed", value: s.ok ? Fmt.rate(s.bytesPerSecond) + (s.truncated == true ? " (stopped at the time limit)" : "") : (s.error ?? "Failed"))
+                LabeledContent("Speed", value: s.ok ? Fmt.rate(s.bytesPerSecond) + (s.truncated == true ? " (cut off)" : "") : (s.error ?? "Failed"))
             }
             ForEach(r.notes, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
         } header: {
-            Text("Self-test result")
+            Text("Result")
         }
 
         Section("Interfaces") {
@@ -156,7 +157,7 @@ struct DiagnosticsView: View {
             exportURL = try phone.makeLogExportFile()
             exportError = nil
         } catch {
-            exportError = "Could not write the export: \(error.localizedDescription)"
+            exportError = "Export failed: \(error.localizedDescription)"
         }
     }
 }

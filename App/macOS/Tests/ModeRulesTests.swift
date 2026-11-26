@@ -21,17 +21,19 @@ import Testing
         for mode in [Mode.systemProxy, .fullTunnel] {
             let missing = ModeRules.availability(of: mode, Self.context(helper: .notInstalled))
             #expect(missing.action == .installHelper)
-            #expect(missing.reason?.contains("not installed") == true)
+            #expect(missing.reason == "Needs helper")
 
             let old = ModeRules.availability(of: mode, Self.context(helper: .outdated(version: "0.9.0")))
             #expect(old.action == .updateHelper)
-            #expect(old.reason?.contains("0.9.0") == true)
+            #expect(old.reason == "Helper out of date")
 
             let orphan = ModeRules.availability(of: mode, Self.context(helper: .orphaned("missing the helper binary")))
             #expect(orphan.action == .repairHelper)
+            #expect(orphan.reason == "Helper half-installed")
 
             let skew = ModeRules.availability(of: mode, Self.context(compatible: false))
             #expect(skew.action == .updateHelper)
+            #expect(skew.reason == "Helper out of date")
         }
     }
 
@@ -44,7 +46,7 @@ import Testing
     @Test func systemProxyNeedsAPrimaryServiceAndOffersTunnelWithoutSwitching() {
         let none = MacFacts(hasPrimaryService: false, conflicts: [], staleProxies: [])
         let result = ModeRules.availability(of: .systemProxy, Self.context(mac: none))
-        #expect(result.reason == "System proxy needs a Mac network. Switch to Full tunnel?")
+        #expect(result.reason == "No Mac network")
         #expect(result.action == .switchTo(.fullTunnel))
         // The tunnel does not need a primary service.
         #expect(ModeRules.availability(of: .fullTunnel, Self.context(mac: none)) == .available)
@@ -54,7 +56,7 @@ import Testing
         let conflict = ConflictReport(kind: .foreignDefaultRoute, interface: "utun4", culprit: "Tailscale", detail: "Tailscale owns the default route on utun4.")
         let mac = MacFacts(hasPrimaryService: true, conflicts: [conflict], staleProxies: [])
         let result = ModeRules.availability(of: .fullTunnel, Self.context(mac: mac))
-        #expect(result.reason?.contains("Tailscale") == true)
+        #expect(result.reason == "Tunnel blocked: Tailscale owns the default route on utun4.")
         #expect(result.action == .switchTo(.systemProxy))
         #expect(ModeRules.availability(of: .systemProxy, Self.context(mac: mac)) == .available)
     }
@@ -68,11 +70,10 @@ import Testing
     }
 
     @Test func aPhoneThatCannotCarryTrafficBlocksSystemWideModes() {
-        let phone = PhoneReadiness.notServing(headline: "No iPhone found", fix: "Plug the iPhone in.")
+        let phone = PhoneReadiness.notServing(headline: "No iPhone", fix: "Plug in and unlock.")
         for mode in [Mode.systemProxy, .fullTunnel] {
             let result = ModeRules.availability(of: mode, Self.context(phone: phone))
-            #expect(result.reason?.contains("No iPhone found") == true)
-            #expect(result.reason?.contains("cut the Mac off") == true)
+            #expect(result.reason == "No iPhone. Plug in and unlock.")
         }
         #expect(ModeRules.availability(of: .systemProxy, Self.context(phone: .unknown)) == .available)
     }
@@ -97,6 +98,36 @@ import Testing
         #expect(KillSwitchPolicy.shouldDisconnect(killSwitchOn: false, phoneUnavailableSince: since, now: now))
         #expect(!KillSwitchPolicy.shouldDisconnect(killSwitchOn: false, phoneUnavailableSince: now.addingTimeInterval(-5), now: now))
         #expect(!KillSwitchPolicy.shouldDisconnect(killSwitchOn: false, phoneUnavailableSince: nil, now: now))
+    }
+
+    // MARK: Names and advice
+
+    @Test func modesHaveShortNamesAndKeepTheirFullTitles() {
+        #expect(Mode.allCases.map(\.shortTitle) == ["Off", "Direct", "System", "Tunnel"])
+        #expect(Mode.allCases.map(\.title) == ["Off", "Direct (SOCKS proxy)", "System proxy", "Full tunnel"])
+    }
+
+    @Test func theHelperStatusIsOneShortPhrase() {
+        #expect(HelperSetup.notInstalled.status == "Not installed")
+        #expect(HelperSetup.installed(version: "1.0.0").status == "Installed")
+        #expect(HelperSetup.outdated(version: "0.9.0").status == "Update needed")
+        #expect(HelperSetup.orphaned("x").status == "Half-installed")
+        #expect(HelperSetup.devOverride(path: "/tmp/x").status == "Dev helper (dry run)")
+        #expect(HelperSetup.installed(version: "1.0.0").summary.contains("1.0.0"))
+    }
+
+    @Test func adviceIsTheFirstUnavailableModesReasonAndFix() {
+        let system = Availability.unavailable(reason: "Needs helper", action: .installHelper)
+        let tunnel = Availability.unavailable(reason: "Tunnel blocked: x", action: .switchTo(.systemProxy))
+        #expect(ModeAdvice.make(system: system, tunnel: tunnel, glyph: .ready) == ModeAdvice(text: "Needs helper", action: .installHelper))
+        #expect(ModeAdvice.make(system: .available, tunnel: tunnel, glyph: .off) == ModeAdvice(text: "Tunnel blocked: x", action: .switchTo(.systemProxy)))
+        #expect(ModeAdvice.make(system: .unavailable(reason: "Needs helper", action: nil), tunnel: .available, glyph: .connecting)?.action == nil)
+    }
+
+    @Test func noAdviceWhenTheHeaderAlreadySaysWhyOrNothingIsWrong() {
+        let system = Availability.unavailable(reason: "Needs helper", action: .installHelper)
+        #expect(ModeAdvice.make(system: system, tunnel: system, glyph: .problem) == nil)
+        #expect(ModeAdvice.make(system: .available, tunnel: .available, glyph: .ready) == nil)
     }
 
     @Test func modeArguments() {

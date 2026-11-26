@@ -25,14 +25,10 @@ struct DimOverlay: View {
 
     private var readout: some View {
         VStack(spacing: 4) {
-            Text(phone.isRunning ? "Serving" : "Stopped")
+            Text(phone.isRunning ? "On" : "Off")
                 .font(.footnote.weight(.semibold))
             Text("\(Image(systemName: "arrow.up")) \(Fmt.rate(phone.upBytesPerSecond))   \(Image(systemName: "arrow.down")) \(Fmt.rate(phone.downBytesPerSecond))")
                 .font(.caption.monospacedDigit())
-            Text("\(phone.sessions.active) active")
-                .font(.caption2)
-            Text("Tap to wake")
-                .font(.caption2)
         }
         .foregroundStyle(Color.white.opacity(0.5))
     }

@@ -56,6 +56,13 @@ import Testing
         #expect(throws: HelperPlan.Problem.missing("greedd helper binary")) { try Self.make(.install) { !$0.hasSuffix("/greedd") } }
     }
 
+    @Test func theRefusalsAreShortButStillBlock() {
+        #expect(HelperPlan.Problem.notPinned.description == "Not built with make mac. Build it that way, or use sudo scripts/install-helper.sh.")
+        #expect(HelperPlan.Problem.modified("greedd").description == "greedd was modified. Download Greed again.")
+        #expect(HelperPlan.Problem.missing("greedd helper binary").description == "No greedd helper binary. Build with make mac.")
+        #expect(throws: HelperPlan.Problem.invalid("Run Greed as your own user.")) { try Self.make(.install, uid: 0) }
+    }
+
     @Test func rootIsRefused() {
         #expect(throws: HelperPlan.Problem.self) { try Self.make(.install, uid: 0) }
     }
@@ -67,6 +74,49 @@ import Testing
             #expect(paths.contains(expected), "\(expected) is not listed")
         }
         #expect(plan.explanation.contains { $0.contains("uid 501") })
+    }
+
+    @Test func theExplanationIsThreeShortLinesBeforeThePasswordPrompt() throws {
+        let install = try Self.make(.install).explanation
+        #expect(install == [
+            "Installs a root helper (greedd) and a tunnel engine in /Library.",
+            "Only your account (uid 501) can use it. It sets proxy and tunnel settings, nothing else.",
+            "It restores your network if Greed quits or crashes. Deleting Greed.app leaves it installed.",
+        ])
+        let update = try Self.make(.update).explanation
+        #expect(update.first == "Replaces the root helper (greedd) and tunnel engine in /Library.")
+        #expect(update.dropFirst() == install.dropFirst())
+        #expect(try Self.make(.uninstall).explanation == ["Restores your network, then removes the files below.", "No password needed if the helper is running."])
+    }
+
+    @Test func everyListedFileHasAShortDescription() throws {
+        for item in try Self.make(.install).items { #expect(item.what.count <= 30, "\(item.path)") }
+    }
+
+    @Test func theWindowOffersTheActionsThatFitTheSetup() {
+        #expect(HelperPlan.kinds(for: .notInstalled) == [.install])
+        #expect(HelperPlan.kinds(for: .installed(version: "1.0.0")) == [.uninstall])
+        // The same version can be an older build: then Update comes first.
+        #expect(HelperPlan.kinds(for: .installed(version: "1.0.0"), installedMatches: false) == [.update, .uninstall])
+        #expect(HelperPlan.kinds(for: .notInstalled, installedMatches: false) == [.install])
+        #expect(HelperPlan.status(for: .installed(version: "1.0.0"), installedMatches: false) == "Update available")
+        #expect(HelperPlan.status(for: .installed(version: "1.0.0"), installedMatches: true) == "Installed")
+        #expect(HelperPlan.status(for: .outdated(version: "0.9.0"), installedMatches: false) == "Update needed")
+        #expect(HelperPlan.kinds(for: .outdated(version: "0.9.0")) == [.update, .uninstall])
+        #expect(HelperPlan.kinds(for: .orphaned("x")) == [.install, .uninstall])
+        #expect(HelperPlan.kinds(for: .devOverride(path: "/tmp/x")).isEmpty)
+    }
+
+    @Test func anInstalledHelperMatchesOnlyWhenBothFilesAreTheOnesThisBuildCarries() {
+        let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64), c = String(repeating: "c", count: 64)
+        let pins = HelperPins(greedd: a, greedTun: b, installScript: "i", uninstallScript: "u")
+        let same: (String) -> String? = { $0 == HelperPaths.helperBinary ? a : b }
+        #expect(HelperFreshness.installedMatches(pins: pins, digest: same))
+        #expect(!HelperFreshness.installedMatches(pins: pins, digest: { $0 == HelperPaths.helperBinary ? c : b }), "an older greedd")
+        #expect(!HelperFreshness.installedMatches(pins: pins, digest: { $0 == HelperPaths.helperBinary ? a : c }), "an older engine")
+        #expect(!HelperFreshness.installedMatches(pins: pins, digest: { _ in nil }), "a file that cannot be read counts as different")
+        // A build with no pins has no update to offer.
+        #expect(HelperFreshness.installedMatches(pins: nil, digest: { _ in c }))
     }
 
     /// The paths the plan lists are the ones the installer script writes; a rename in one place must fail here.
