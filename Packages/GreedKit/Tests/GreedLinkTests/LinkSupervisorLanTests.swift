@@ -6,7 +6,9 @@ import Testing
 
 @testable import GreedLink
 
-private func reaches(_ supervisor: LinkSupervisor, timeout: Double = 10, _ predicate: @Sendable @escaping (LinkSnapshot) -> Bool) async -> Bool {
+/// The wait is long because a loaded CI runner took close to 20 s to reach states this takes well under a second to
+/// reach elsewhere. Nothing these tests assert is about speed, and a passing wait returns as soon as it is true.
+private func reaches(_ supervisor: LinkSupervisor, timeout: Double = 30, _ predicate: @Sendable @escaping (LinkSnapshot) -> Bool) async -> Bool {
     await waitUntil(timeout: timeout) { predicate(await supervisor.current()) }
 }
 
@@ -27,10 +29,11 @@ private func lanOptions(
 }
 
 private func configuration(
-    _ mux: FakeUsbmuxd, lan: LanOptions, usbRecheckInterval: Double = 15, silenceDeadline: Double = 0.6, probeDeadline: Double = 3
+    _ mux: FakeUsbmuxd, lan: LanOptions, usbRecheckInterval: Double = 15, silenceDeadline: Double = 0.6, probeDeadline: Double = 3,
+    unhealthyBackoff: [Double] = [0.05, 0.1]
 ) -> LinkConfiguration {
     LinkConfiguration(
-        usbmux: UsbmuxClient(socketPath: mux.socketPath), forwarderPort: 0, healthyInterval: 0.2, unhealthyBackoff: [0.05, 0.1], idleInterval: 0.3,
+        usbmux: UsbmuxClient(socketPath: mux.socketPath), forwarderPort: 0, healthyInterval: 0.2, unhealthyBackoff: unhealthyBackoff, idleInterval: 0.3,
         silenceDeadline: silenceDeadline, probeDeadline: probeDeadline, lan: lan, usbRecheckInterval: usbRecheckInterval
     )
 }
@@ -374,8 +377,7 @@ extension LinkTests {
             try store.save(phone.pairing)
             let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
             defer { front.stop() }
-            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
-            lan.connectTimeout = 1
+            let lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
             let seen = await recordPublished(supervisor)
             try await supervisor.start()
@@ -404,9 +406,10 @@ extension LinkTests {
             try store.save(phone.pairing)
             let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
             defer { front.stop() }
-            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
-            lan.connectTimeout = 1
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
+            let lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            // A second between missed checks: the test has to put the front back before the third miss, and with the
+            // usual 50 and 100 ms a test thread that stalls for a quarter of a second loses that race.
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan, unhealthyBackoff: [1, 1]))
             let seen = await recordPublished(supervisor)
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }

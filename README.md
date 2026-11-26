@@ -79,7 +79,7 @@ System and Tunnel modes need a small root helper. Open `···`, then **Helper�
 
 The window lists every file before it installs anything. "Show every step (no changes)" runs a dry run. Only your account can talk to the helper. It sets proxy and tunnel settings and nothing else, and it is designed to put your network back if the app quits or crashes. On real hardware three restores have been seen: a clean System proxy restore, a requested tunnel take-down, and the old helper restoring when it was replaced during an update. The `kill -9` cases were not run, and if the helper itself dies, settings stay on (see below).
 
-**Deleting Greed.app does not remove the helper.** Pick Uninstall in the Helper window, or run `sudo sh scripts/uninstall-helper.sh` (the script is also in the app's Resources folder).
+**Deleting Greed.app does not remove the helper: the root daemon stays behind.** Pick Uninstall in the Helper window, or run `sudo sh scripts/uninstall-helper.sh` (the script is also in the app's Resources folder).
 
 <details>
 <summary>Files the helper leaves on the Mac</summary>
@@ -206,7 +206,7 @@ The `build` workflow runs on pushes to `main`, pull requests, `v*` tags and manu
 <details>
 <summary>Simulator smoke test</summary>
 
-`make smoke` builds Debug for an iPhone simulator, starts the app, and fetches a file through the proxy using SOCKS5 (with and without remote name resolution), SOCKS4, SOCKS4a, HTTP CONNECT and plain HTTP, then eight in parallel. It stops if something already listens on port 41080. It saves `build/out/smoke.png`. `GREED_SIM_DEVICE` or `GREED_SIM_UDID` picks the simulator. With neither set, it needs the default simulator named in `scripts/smoke-sim.sh` and fails if there is none. `make ios-test` has a default too; set `IOS_TEST_DESTINATION` to change it.
+`make smoke` builds Debug for an iPhone simulator, starts the app, and fetches a file through the proxy using SOCKS5 (with and without remote name resolution), SOCKS4, SOCKS4a, HTTP CONNECT and plain HTTP, then eight in parallel. It stops if something already listens on port 41080. It saves `build/out/smoke.png`. `GREED_SIM_DEVICE` or `GREED_SIM_UDID` picks the simulator. With neither set, it needs the default simulator named in `scripts/smoke-sim.sh` and fails if there is none. `make ios-test` uses the same default and `GREED_SIM_DEVICE`; `IOS_TEST_DESTINATION` replaces the whole destination.
 
 </details>
 

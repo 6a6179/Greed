@@ -59,7 +59,18 @@ public final class LocalOrigin: Sendable {
         case .resetter, .slowReader:
             return try RawOrigin.start(behavior)
         default:
-            return try await NWOrigin.start(behavior)
+            // A listener on any free port fails with "address in use" when no port in the ephemeral range is free at
+            // that instant. That happened five times within a tenth of a second on a hosted CI runner; what filled the
+            // range there was not found. Ports come back within a fraction of a second, so wait and ask again.
+            var attempt = 0
+            while true {
+                do {
+                    return try await NWOrigin.start(behavior)
+                } catch NWError.posix(.EADDRINUSE) where attempt < 25 {
+                    attempt += 1
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
         }
     }
 
@@ -84,6 +95,7 @@ enum NWOrigin {
                         continuation.resume(returning: listener.port?.rawValue ?? 0)
                     }
                 case .failed(let error):
+                    listener.cancel()
                     if once.withLock({ let was = $0; $0 = true; return !was }) { continuation.resume(throwing: error) }
                 default:
                     break

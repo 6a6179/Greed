@@ -34,6 +34,7 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+          sysctl net.inet.ip.portrange.first net.inet.ip.portrange.last net.inet.tcp.msl
           scripts/ci-install-xcodegen.sh
       # The builds and their uploads come before the tests, so a failing test still leaves the files on the run page.
       # The job fails all the same, and a release needs this job, so nothing untested is released.
@@ -66,6 +67,14 @@ jobs:
         run: make test
       - name: Mac app tests
         run: make mac-test
+      # The package tests open thousands of loopback sockets. When they fail on a runner, this says how many ports there
+      # were and what state the sockets were left in.
+      - name: Socket state after a failure
+        if: failure()
+        run: |
+          sysctl net.inet.ip.portrange.first net.inet.ip.portrange.last net.inet.tcp.msl
+          ulimit -n
+          netstat -an -p tcp | awk 'NR > 2 { s[$NF]++ } END { for (k in s) print s[k], k }' | sort -rn
 
   ios-tests:
     name: Phone tests in the simulator
