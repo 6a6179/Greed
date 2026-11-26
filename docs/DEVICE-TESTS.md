@@ -8,7 +8,7 @@ What this settles, in order of importance:
 2. **T2**: does a USB link from the Mac to a port inside the app work on your iOS version.
 3. Everything else: NAT64, the cellular pin, keeping the app alive with the screen locked, load, the hotspot case.
 
-Only T2 and cut-down runs of T3, T8 and the hotspot case of T14 have been run on a real phone so far (see [DECISIONS.md](DECISIONS.md)), and nothing in Part 2 has run with real root privileges. Treat the thresholds as the plan's first guess and the failure notes as hypotheses to check, not as verdicts.
+Only T2 and cut-down runs of T3, T8 and the hotspot case of T14 have been run on a real phone so far (see [DECISIONS.md](DECISIONS.md)), and of Part 2 only a first install and a first Full tunnel run have happened with real root privileges. Treat the thresholds as the plan's first guess and the failure notes as hypotheses to check, not as verdicts.
 
 Terms used below: **the app** is Greed on the iPhone, **the forwarder** is the Mac side listening on `127.0.0.1:47080`, and **`greedctl`** is the command line tool in this repository.
 

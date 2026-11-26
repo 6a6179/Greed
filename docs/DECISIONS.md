@@ -27,9 +27,9 @@ The result of each device test, filled in by hand after running [DEVICE-TESTS.md
 | T8 | Hotspot on | Pass | Hotspot on, USB link: plain HTTP 77.2 Mbit/s (10 s window after 5 s warm-up), HTTPS 69.7 Mbit/s averaged over 8 s. Status still shows cellular on `pdp_ip0`. A download straight over the hotspot at the same time got 3.8 KB in 8 s. | Cut down: no surveys recorded, no repeat with the hotspot off afterwards, short windows. |
 | T9 | Overnight soak | | | |
 | T10 | Billing check | | | |
-| T11 | Install the helper | | | |
+| T11 | Install the helper | Partly | Installed from the Mac app. The helper, the engine and both plists are root-owned in their three places, the socket belongs to the user, and the helper reports version 1.0.0. | The procedure's own checks were not run. |
 | T12 | System proxy mode | | | |
-| T13 | Full tunnel mode | | | |
+| T13 | Full tunnel mode | Partly: it comes up and carries traffic | Over the LAN link on the phone's hotspot. The unscoped IPv4 default route is the tunnel interface, the first resolver is Greed's, names resolve into the fake range, and there is no unscoped IPv6 default. Plain `curl` with no proxy setting: 44.9 Mbit/s averaged over 10 s. Upload: 4.5 Mbit/s through the tunnel, 5.6 Mbit/s straight into the proxy port. A browser speed test: 78 down, 1.8 up. The Mac app's bypass figure stayed flat while about 1.5 GiB went through. | The first attempt to switch it on failed and the second, seconds later, worked; the reason was not captured, and the helper log does not record one. Not run: switching it off, the `kill -9` matrix, sleep and wake, and the USB-only case with the Mac's Wi-Fi off. |
 | T14 | LAN and hotspot (Mac side) | Hotspot case: pass. The rest: not run. | Mac joined to the phone's hotspot, cable out: the Mac app switched to the LAN link by itself and showed ready. Plain HTTP 97.0 Mbit/s (12 s window after 5 s warm-up), HTTPS 88.9 Mbit/s averaged over 10 s. A download straight over the hotspot at the same time got 54 KB in 10 s. | The `lan probe` commands were not run; the Mac app paired by itself over USB. The Mac app showed the hotspot warning and a bypass count (6.1 MB), which was not checked against a known amount. The shared Wi-Fi case was not run. |
 | Kill -9 matrix | The helper puts the network back when the app is killed in each mode | | | |
 | Fresh rollback | The recovery commands, in order, bring the network back after a bad state | | | |
@@ -38,4 +38,4 @@ The result of each device test, filled in by hand after running [DEVICE-TESTS.md
 
 R1 decides whether the project works on your plan. Record the decision and the date here.
 
-**2026-11-26: go on speed.** Traffic the phone re-originates is not held to the hotspot throttle, except plain HTTP that names a desktop browser in its `User-Agent`. HTTPS hides that header and ran at full speed. The same day it also worked with the cable out, over the phone's own hotspot (T8 and the hotspot case of T14). Still open: the billing check (T10), the full-length T3, T4 to T7, T9, and everything that needs the root helper.
+**2026-11-26: go on speed.** Traffic the phone re-originates is not held to the hotspot throttle, except plain HTTP that names a desktop browser in its `User-Agent`. HTTPS hides that header and ran at full speed. The same day it also worked with the cable out, over the phone's own hotspot (T8 and the hotspot case of T14). Still open: the billing check (T10), the full-length T3, T4 to T7, T9, and most of the root helper tests (a first Full tunnel run is in T13).
