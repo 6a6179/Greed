@@ -565,7 +565,7 @@ After every row:
 
 ### T14. LAN and hotspot (Mac side)
 
-This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **Authenticated** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
+This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **With token** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
 
 ```bash
 "$GC" lan probe --pair
@@ -582,7 +582,7 @@ With the phone on Wi-Fi and the Mac on the same Wi-Fi, unplug nothing yet:
 | | |
 |---|---|
 | **Pass** | The list of candidates is in this order: default routers the Mac already uses, then addresses the phone listed for itself over USB that share a subnet with a Mac interface, then manual entries. At least one line says `USABLE ... authenticated, instance ...`, and the last line says which the app would use. |
-| **`no challenge: ... LAN access is probably off`** | The phone closed or ignored the connection. Set Security > LAN access to Authenticated on the phone. |
+| **`no challenge: ... LAN access is probably off`** | The phone closed or ignored the connection. Set Security > LAN access to With token on the phone. |
 | **`rejected: ... wrong or rotated token`** | Run `"$GC" lan probe --pair` again over USB. Rotating the token on the phone invalidates the stored one. |
 | **`no candidates`** | The Mac has no interface on the phone's network. Try `--manual 192.168.x.y%en0`. |
 | **Wi-Fi client isolation** | Some routers block device-to-device traffic. Every candidate then shows `unreachable`. This is a network property, not a bug; use the hotspot case below. |
