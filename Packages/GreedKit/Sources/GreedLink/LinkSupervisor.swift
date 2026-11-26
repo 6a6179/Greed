@@ -11,7 +11,9 @@ public struct LinkConfiguration: Sendable {
     /// The UDID remembered from an earlier choice. With none, the only attached USB device is used.
     public var preferredUDID: String?
     public var healthyInterval: Double
-    /// Delays between probes while the phone is not answering, then the last one repeats.
+    /// Delays between probes while the phone is not answering, then the last one repeats. A paired phone that has not yet
+    /// been found on the LAN is also retried on these, once per entry; after that the idle interval applies until a
+    /// signal (a plug, an unplug, a wake, a requested probe) or a phone that answers gives the same tries again.
     public var unhealthyBackoff: [Double]
     /// How long to wait for a device to appear when none is attached and no event arrives.
     public var idleInterval: Double
@@ -318,6 +320,8 @@ public actor LinkSupervisor {
         var decided = false
         // Whether the last wait ended on a signal (a plug, an unplug, a wake) rather than on its timeout.
         var signaled = true
+        // Quick retries left for a LAN that has not worked yet; a signal (not a timeout) refills them.
+        var quick = QuickRetryBudget(steps: configuration.unhealthyBackoff)
         await wakeup.wait(timeout: LinkConfiguration.firstEventWait)
         while !Task.isCancelled {
             await rebindForwarderIfFailed()
@@ -325,6 +329,8 @@ public actor LinkSupervisor {
             if Task.isCancelled { break }
             let device = selectedDevice()
             var outcome = ProbeOutcome.noDevice
+            // This pass was a LAN miss with a pairing before the LAN ever worked, so the phone may only be slow to appear.
+            var firstLanMiss = false
             var source: String?
             // The device `outcome` was read from, nil when it came from the LAN or there is none.
             var usbDevice: UsbmuxDevice?
@@ -387,6 +393,7 @@ public actor LinkSupervisor {
                 source = Self.lanSource
                 if Task.isCancelled { break }
                 outcome = found
+                if case .noDevice = found, lanState.pairing != nil, !lanState.everActive { firstLanMiss = true }
                 if !found.isSuccess, !lanMissIsHeld(found) {
                     dialTarget.value = .none
                     linkKind = .none
@@ -415,9 +422,13 @@ public actor LinkSupervisor {
             let delay: Double
             if case .noDevice = outcome {
                 failures = 0
-                delay = configuration.idleInterval
+                // The ladder's own counter is not used: it restarts here, and this budget must not.
+                delay = (firstLanMiss ? quick.next() : nil) ?? configuration.idleInterval
             } else if outcome.isSuccess {
                 failures = 0
+                // A phone that answered is a real event too. One that answered only "full" has not made the LAN count as
+                // having worked, so a miss right after it is still a first miss and gets its quick retries.
+                quick.rearm()
                 delay = configuration.healthyInterval
             } else {
                 let steps = configuration.unhealthyBackoff
@@ -425,6 +436,7 @@ public actor LinkSupervisor {
                 failures += 1
             }
             signaled = await wakeup.wait(timeout: delay)
+            if signaled { quick.rearm() }
             if Task.isCancelled { break }
         }
     }
@@ -645,4 +657,28 @@ final class Wakeup: Sendable {
         return signaled
     }
 }
+
+/// How many quick retries a LAN that has not worked yet gets after a miss: one per backoff step, spaced by those steps.
+/// It is refilled by a real event (a signal, a success) and never by a wait running out, so an absent phone is
+/// tried a few times and then left to the idle interval.
+struct QuickRetryBudget {
+    let steps: [Double]
+    private(set) var left: Int
+
+    init(steps: [Double]) {
+        self.steps = steps
+        left = steps.count
+    }
+
+    mutating func rearm() { left = steps.count }
+
+    /// The delay before the next quick retry, nil when the budget is spent.
+    mutating func next() -> Double? {
+        guard left > 0 else { return nil }
+        let delay = steps[steps.count - left]
+        left -= 1
+        return delay
+    }
+}
+
 #endif

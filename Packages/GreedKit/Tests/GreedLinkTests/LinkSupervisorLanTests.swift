@@ -30,12 +30,50 @@ private func lanOptions(
 
 private func configuration(
     _ mux: FakeUsbmuxd, lan: LanOptions, usbRecheckInterval: Double = 15, silenceDeadline: Double = 0.6, probeDeadline: Double = 3,
-    unhealthyBackoff: [Double] = [0.05, 0.1]
+    unhealthyBackoff: [Double] = [0.05, 0.1], idleInterval: Double = 0.3
 ) -> LinkConfiguration {
     LinkConfiguration(
-        usbmux: UsbmuxClient(socketPath: mux.socketPath), forwarderPort: 0, healthyInterval: 0.2, unhealthyBackoff: unhealthyBackoff, idleInterval: 0.3,
+        usbmux: UsbmuxClient(socketPath: mux.socketPath), forwarderPort: 0, healthyInterval: 0.2, unhealthyBackoff: unhealthyBackoff, idleInterval: idleInterval,
         silenceDeadline: silenceDeadline, probeDeadline: probeDeadline, lan: lan, usbRecheckInterval: usbRecheckInterval
     )
+}
+
+/// Wraps the options' discovery so each LAN cycle is counted and timed, and `candidates` picks what that cycle finds from
+/// its 1-based number. A cycle runs discovery once for as long as no LAN link is active, which is the case under test.
+private func counting(_ options: LanOptions, candidates: @escaping @Sendable (Int) -> [LinkCandidate] = { _ in [] }) -> (LanOptions, Locked<[ContinuousClock.Instant]>) {
+    let starts = Locked<[ContinuousClock.Instant]>([])
+    var o = options
+    o.discovery = { _, _ in
+        let n = starts.withLock { $0.append(.now); return $0.count }
+        return LanDiscovery(sources: [StaticSource(list: candidates(n))], table: StaticTable(list: []), allowLoopback: true)
+    }
+    return (o, starts)
+}
+
+/// Waits until usbmuxd has been heard from and the one wake-up it causes (300 ms later) has fired.
+private func usbmuxSettled(_ supervisor: LinkSupervisor) async {
+    _ = await waitUntil(timeout: 30) { await supervisor.current().usbmuxReachable }
+    try? await Task.sleep(for: .milliseconds(500))
+}
+
+/// The number of LAN cycles once the count has stopped moving for two seconds. With an idle interval of an hour, a count
+/// that has stopped means the quick retries are spent. A count that never stops is returned after 30 seconds as it is.
+private func settledCycles(_ supervisor: LinkSupervisor, _ starts: Locked<[ContinuousClock.Instant]>) async -> Int {
+    await usbmuxSettled(supervisor)
+    var last = starts.withLock { $0.count }
+    var since = ContinuousClock.now
+    let deadline = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(50))
+        let now = starts.withLock { $0.count }
+        if now != last {
+            last = now
+            since = .now
+        } else if now > 0, since.duration(to: .now) >= .seconds(2) {
+            return now
+        }
+    }
+    return last
 }
 
 /// Every snapshot the supervisor publishes, in order. A subscriber's stream keeps only the newest and can skip states.
@@ -578,6 +616,146 @@ extension LinkTests {
             #expect(snap.warnings.contains { $0.kind == .hotspotBypass })
             #expect(snap.warnings.first { $0.kind == .hotspotBypass }?.message.contains("MB bypassed Greed in the last 10 min") == true)
             #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("pairing.json").path), "bypass monitoring alone never stores a token")
+        }
+
+        // MARK: A first LAN miss is retried quickly, a few times
+
+        @Test func theQuickRetryBudgetSpendsOneTryPerStepAndOnlyARearmRefillsIt() {
+            var budget = QuickRetryBudget(steps: [0.5, 1, 2])
+            #expect(budget.next() == 0.5)
+            #expect(budget.next() == 1)
+            #expect(budget.next() == 2)
+            #expect(budget.next() == nil)
+            #expect(budget.next() == nil)
+            budget.rearm()
+            #expect(budget.next() == 0.5)
+            var none = QuickRetryBudget(steps: [])
+            #expect(none.next() == nil)
+        }
+
+        @Test func aFirstLanMissWithAPairingIsRetriedAtTheBackoffNotAfterTheIdleInterval() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            // The first cycle finds nothing, as when the Wi-Fi is still coming up; the second finds the phone.
+            let candidate = phone.candidate()
+            let (options, starts) = counting(lanOptions(store: store), candidates: { $0 >= 2 ? [candidate] : [] })
+            // The idle interval is an hour, so only a quick retry can get the second cycle to run.
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: [0.05, 0.05], idleInterval: 3600))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            #expect(await reaches(supervisor, timeout: 15) { $0.link == .lan && $0.state == .ready })
+            #expect(starts.withLock { $0.count } == 2)
+        }
+
+        @Test func anAbsentPhoneIsTriedOncePlusOneRetryPerBackoffStepThenLeftAlone() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let backoff = [0.02, 0.02, 0.02]
+            let (options, starts) = counting(lanOptions(store: store))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            let tries = 1 + backoff.count
+            let settled = await settledCycles(supervisor, starts)
+            // One round of tries. Two when usbmuxd was heard from late on a slow machine: its wake-up then lands after the
+            // first round and, being a signal, gives the tries back once.
+            #expect(settled == tries || settled == 2 * tries, "\(settled) cycles")
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(starts.withLock { $0.count } == settled, "after the budget the idle interval rules")
+            #expect(await supervisor.current().state == .noDevice)
+        }
+
+        @Test func aWaitThatRunsOutDoesNotRefillTheBudget() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let idle = 0.5
+            let (options, starts) = counting(lanOptions(store: store))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: [0.02, 0.02, 0.02], idleInterval: idle))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            // Once usbmuxd's wake-up is behind us at most one round (a try and three retries) is left. Every cycle after
+            // that follows an idle wait that ran out, so it starts a full idle interval after the one before (a lower bound
+            // only: a slow machine lengthens it).
+            await usbmuxSettled(supervisor)
+            let from = starts.withLock { $0.count } + 5
+            #expect(await waitUntil(timeout: 30) { starts.withLock { $0.count } >= from + 3 })
+            let seen = starts.withLock { $0 }
+            guard seen.count >= from + 3 else { return }
+            for i in from..<(from + 3) {
+                let gap = seen[i - 1].duration(to: seen[i])
+                #expect(gap >= .seconds(idle * 0.9), "cycle \(i + 1) came \(gap) after cycle \(i)")
+            }
+        }
+
+        @Test(arguments: ["probeNow", "noteWake"]) func aSignalGivesTheBudgetBackAndOnlyOnce(signal: String) async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let backoff = [0.02, 0.02, 0.02]
+            let tries = 1 + backoff.count
+            let (options, starts) = counting(lanOptions(store: store))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            // The loop is in its idle wait once the count has stopped, so the signal cannot land in the middle of a round.
+            let before = await settledCycles(supervisor, starts)
+            #expect(before >= tries)
+            if signal == "probeNow" { await supervisor.probeNow() } else { await supervisor.noteWake() }
+            #expect(await waitUntil(timeout: 15) { starts.withLock { $0.count } >= before + tries })
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(starts.withLock { $0.count } == before + tries, "one signal, one more round")
+        }
+
+        @Test func aMacThatIsNotPairedGetsNoQuickRetries() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            let candidate = phone.candidate()
+            let (options, starts) = counting(lanOptions(store: store), candidates: { _ in [candidate] })
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: [0.02, 0.02, 0.02], idleInterval: 3600))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            #expect(await reaches(supervisor, timeout: 15) { $0.lan.lastError?.contains("not paired") == true })
+            // The pairing arrives while the loop sits in its idle wait. Quick retries would find it within a fraction of a second.
+            try store.save(phone.pairing)
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(starts.withLock { $0.count } == 0)
+            #expect(await supervisor.current().link == .none)
+            // The idle wait is cut short by a signal, and then the phone is found.
+            await supervisor.probeNow()
+            #expect(await reaches(supervisor, timeout: 15) { $0.link == .lan && $0.state == .ready })
         }
 
         @Test func theUsbOnlyDefaultsChangeNothing() async throws {
