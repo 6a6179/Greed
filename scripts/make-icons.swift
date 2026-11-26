@@ -1,5 +1,5 @@
-// Renders the app icons and writes the asset-catalog metadata. Deterministic: no clocks, no randomness,
-// fixed colour space, so re-running it must leave `git status` clean.
+// Renders the app icons and writes the asset-catalog metadata, plus the copy of the icon the README shows.
+// Deterministic: no clocks, no randomness, fixed colour space, so re-running it must leave `git status` clean.
 // Usage: swift scripts/make-icons.swift   (from anywhere)
 import CoreGraphics
 import Foundation
@@ -9,32 +9,56 @@ import UniformTypeIdentifiers
 let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let space = CGColorSpace(name: CGColorSpace.sRGB)!
 
-let top = CGColor(colorSpace: space, components: [0.204, 0.827, 0.600, 1])!     // #34D399
-let bottom = CGColor(colorSpace: space, components: [0.016, 0.471, 0.341, 1])!  // #047857
-let mark = CGColor(colorSpace: space, components: [1, 1, 1, 1])!
-
-/// Outbound-signal mark: a dot with three quarter arcs radiating to the upper right (origin bottom-left).
-func drawMark(_ ctx: CGContext, in side: CGFloat) {
-    let centre = CGPoint(x: side * 0.27, y: side * 0.27)
-    ctx.setStrokeColor(mark)
-    ctx.setFillColor(mark)
-    ctx.setLineCap(.round)
-    ctx.setLineWidth(side * 0.075)
-    for radius in [0.22, 0.38, 0.54] as [CGFloat] {
-        ctx.beginPath()
-        ctx.addArc(center: centre, radius: side * radius,
-                   startAngle: 0, endAngle: .pi / 2, clockwise: false)
-        ctx.strokePath()
-    }
-    let dot = side * 0.08
-    ctx.fillEllipse(in: CGRect(x: centre.x - dot, y: centre.y - dot, width: dot * 2, height: dot * 2))
+func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {
+    CGColor(colorSpace: space, components: [r, g, b, a])!
 }
 
-func drawBackground(_ ctx: CGContext, rect: CGRect) {
-    let gradient = CGGradient(colorsSpace: space, colors: [top, bottom] as CFArray, locations: [0, 1])!
-    ctx.drawLinearGradient(gradient,
-                           start: CGPoint(x: rect.minX, y: rect.maxY),
-                           end: CGPoint(x: rect.maxX, y: rect.minY), options: [])
+let tileTop = rgb(0.06, 0.23, 0.18)
+let tileBottom = rgb(0.02, 0.115, 0.085)
+let emerald = rgb(0.063, 0.725, 0.506)  // #10B981, the apps' accent colour
+
+/// The whole icon, full bleed, in a square of `side` points with the origin at the bottom left: a heavy geometric G
+/// (an open ring with a flat bar) and a dot at the ring's centre, emerald on a deep green tile.
+func drawIcon(_ ctx: CGContext, side s: CGFloat) {
+    let tile = CGGradient(colorsSpace: space, colors: [tileTop, tileBottom] as CFArray, locations: [0, 1])!
+    ctx.drawLinearGradient(tile, start: CGPoint(x: s * 0.5, y: s), end: CGPoint(x: s * 0.5, y: 0),
+                           options: [.drawsAfterEndLocation, .drawsBeforeStartLocation])
+    let glow = CGGradient(colorsSpace: space, colors: [rgb(0.063, 0.725, 0.506, 0.22), rgb(0.063, 0.725, 0.506, 0)] as CFArray,
+                          locations: [0, 1])!
+    let middle = CGPoint(x: s * 0.5, y: s * 0.5)
+    ctx.drawRadialGradient(glow, startCenter: middle, startRadius: 0, endCenter: middle, endRadius: s * 0.55, options: [])
+
+    // Nudged left and up of the true centre: the bar makes the right side heavier.
+    let cx = s * 0.485, cy = s * 0.51
+    let weight = s * 0.11
+    let radius = s * 0.25
+    let outer = radius + weight / 2
+    let dotRadius = s * 0.047
+    // The ring runs from the upper end of the opening round to where it meets the bar's lower edge.
+    let ring = CGMutablePath()
+    ring.addArc(center: CGPoint(x: cx, y: cy), radius: radius, startAngle: .pi * 0.24,
+                endAngle: 2 * .pi - asin((weight / 2) / outer), clockwise: false)
+    let ringShape = ring.copy(strokingWithWidth: weight, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
+    let barStart = s * 0.105
+    let barEnd = (outer * outer - (weight / 2) * (weight / 2)).squareRoot()
+    let bar = CGPath(rect: CGRect(x: cx + barStart, y: cy - weight / 2, width: barEnd - barStart, height: weight), transform: nil)
+    let dot = CGPath(ellipseIn: CGRect(x: cx - dotRadius, y: cy - dotRadius, width: dotRadius * 2, height: dotRadius * 2), transform: nil)
+    let glyph = ringShape.union(bar, using: .winding).union(dot, using: .winding)
+
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.008), blur: s * 0.02, color: rgb(0, 0, 0, 0.25))
+    ctx.addPath(glyph)
+    ctx.setFillColor(emerald)
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.addPath(glyph)
+    ctx.clip()
+    let fill = CGGradient(colorsSpace: space, colors: [rgb(0.431, 0.941, 0.753), rgb(0.204, 0.827, 0.600), emerald] as CFArray,
+                          locations: [0, 0.45, 1])!
+    ctx.drawLinearGradient(fill, start: CGPoint(x: cx, y: cy + radius + weight), end: CGPoint(x: cx, y: cy - radius - weight), options: [])
+    ctx.restoreGState()
 }
 
 /// iOS masks the icon itself, so it is a full-bleed opaque square. macOS does not, so it gets the
@@ -49,25 +73,21 @@ func render(pixels: Int, macStyle: Bool) -> CGImage {
     if macStyle {
         let art = side * 0.8125
         let rect = CGRect(x: (side - art) / 2, y: (side - art) / 2, width: art, height: art)
+        let shape = CGPath(roundedRect: rect, cornerWidth: art * 0.2237, cornerHeight: art * 0.2237, transform: nil)
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: -side * 0.01), blur: side * 0.02,
-                      color: CGColor(colorSpace: space, components: [0, 0, 0, 0.3])!)
-        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: art * 0.2237, cornerHeight: art * 0.2237, transform: nil))
-        ctx.setFillColor(bottom)
+        ctx.setShadow(offset: CGSize(width: 0, height: -side * 0.01), blur: side * 0.02, color: rgb(0, 0, 0, 0.3))
+        ctx.addPath(shape)
+        ctx.setFillColor(tileBottom)
         ctx.fillPath()
         ctx.restoreGState()
         ctx.saveGState()
-        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: art * 0.2237, cornerHeight: art * 0.2237, transform: nil))
+        ctx.addPath(shape)
         ctx.clip()
-        drawBackground(ctx, rect: rect)
-        ctx.restoreGState()
-        ctx.saveGState()
         ctx.translateBy(x: rect.minX, y: rect.minY)
-        drawMark(ctx, in: art)
+        drawIcon(ctx, side: art)
         ctx.restoreGState()
     } else {
-        drawBackground(ctx, rect: CGRect(x: 0, y: 0, width: side, height: side))
-        drawMark(ctx, in: side)
+        drawIcon(ctx, side: side)
     }
     return ctx.makeImage()!
 }
@@ -120,3 +140,8 @@ for points in [16, 32, 128, 256, 512] {
 writeJSON(["images": macImages, "info": catalogInfo], to: macSet.appendingPathComponent("Contents.json"))
 writeJSON(["info": catalogInfo], to: macCatalog.appendingPathComponent("Contents.json"))
 accentColor(at: macCatalog)
+
+// The README shows the Mac shape, which carries its own rounded corners.
+let images = repo.appendingPathComponent("docs/images")
+try! FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+writePNG(render(pixels: 512, macStyle: true), to: images.appendingPathComponent("icon.png"))
