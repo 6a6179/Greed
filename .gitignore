@@ -1,0 +1,13 @@
+build/
+.build*/
+*.xcodeproj
+.swiftpm/
+xcuserdata/
+App/*/Info.plist
+*.ipa
+.DS_Store
+*.p12
+*.mobileprovision
+*.cer
+Local.xcconfig
+.env*

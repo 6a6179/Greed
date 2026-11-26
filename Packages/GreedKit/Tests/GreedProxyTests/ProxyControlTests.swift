@@ -1,0 +1,239 @@
+import Foundation
+import GreedProtocol
+import GreedProxy
+import GreedSupport
+import Synchronization
+import Testing
+
+extension ProxyTests {
+    @Suite struct ControlAPI {
+        private func get(_ h: Harness, _ path: String, headers: [String] = [], host: String = "127.0.0.1", control: Bool = true) async throws -> (status: Int?, head: String, body: Data) {
+            let data = try await roundTrip(port: h.port, controlRequest("GET", path, extraHeaders: headers, host: host, control: control))
+            let text = String(decoding: data, as: UTF8.self)
+            return (httpStatus(data), String(text.prefix(while: { $0 != "\r" || !text.contains("\r\n\r\n") })), httpBody(data))
+        }
+
+        private func fullResponse(_ h: Harness, _ request: String) async throws -> (Int?, String, Data) {
+            let data = try await roundTrip(port: h.port, request)
+            let headEnd = data.range(of: Data("\r\n\r\n".utf8))?.lowerBound ?? data.endIndex
+            return (httpStatus(data), String(decoding: data[..<headEnd], as: UTF8.self), httpBody(data))
+        }
+
+        @Test func pingAndStatusAreServedAndWellFormed() async throws {
+            let h = try await makeHarness()
+            defer { Task { await h.stop() } }
+
+            let (pingStatus, pingHead, pingBody) = try await fullResponse(h, controlRequest("GET", "/greed/v1/ping"))
+            #expect(pingStatus == 200)
+            #expect(pingHead.contains("Content-Type: application/json"))
+            #expect(pingHead.contains("Cache-Control: no-store"))
+            #expect(pingHead.contains("Connection: close"))
+            #expect(!pingHead.lowercased().contains("access-control"), "CORS headers must never be sent")
+            let ping = try GreedJSON.decode(PingResponse.self, from: pingBody)
+            #expect(ping.ok && ping.apiVersion == Wire.apiVersion && ping.uptimeNanos > 0)
+
+            let (status, _, body) = try await fullResponse(h, controlRequest("GET", "/greed/v1/status"))
+            #expect(status == 200)
+            let s = try GreedJSON.decode(StatusResponse.self, from: body)
+            #expect(s.apiVersion == 1)
+            #expect(s.instanceID == "test-instance")
+            #expect(s.listener.state == .ready)
+            #expect(s.listener.port == h.port)
+            #expect(s.listener.bindStrategy == .loopbackOnly)
+            #expect(s.egressPolicy == .systemDefault)
+            #expect(s.labMode == false)
+            #expect(s.lanAccess == .off)
+            #expect(s.sessions.active >= 1)
+            let raw = String(decoding: body, as: UTF8.self)
+            #expect(raw.contains("\"signingExpiry\":null"))
+            #expect(raw.contains("\"lastSuspensionGapSeconds\":null"))
+        }
+
+        @Test(arguments: [
+            ("missing control header", "GET /greed/v1/ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+            ("wrong control value", "GET /greed/v1/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Greed: 2\r\n\r\n"),
+            ("foreign host", "GET /greed/v1/ping HTTP/1.1\r\nHost: attacker.example\r\nX-Greed: 1\r\n\r\n"),
+            ("foreign host with allowed prefix", "GET /greed/v1/ping HTTP/1.1\r\nHost: 127.0.0.1.attacker.example\r\nX-Greed: 1\r\n\r\n"),
+            ("origin present", "GET /greed/v1/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Greed: 1\r\nOrigin: http://evil.example\r\n\r\n"),
+            ("fetch metadata present", "GET /greed/v1/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Greed: 1\r\nSec-Fetch-Site: cross-site\r\n\r\n"),
+            ("duplicate host", "GET /greed/v1/ping HTTP/1.1\r\nHost: 127.0.0.1\r\nHost: localhost\r\nX-Greed: 1\r\n\r\n"),
+        ])
+        func forbiddenControlRequestsGet403(name: String, request: String) async throws {
+            let h = try await makeHarness()
+            defer { Task { await h.stop() } }
+            let (status, head, _) = try await fullResponse(h, request)
+            #expect(status == 403, "\(name)")
+            #expect(!head.lowercased().contains("access-control"))
+        }
+
+        @Test(arguments: ["127.0.0.1", "127.0.0.1:41080", "localhost", "LOCALHOST:9", "[::1]", "[::1]:41080"])
+        func allowedHostsAreAccepted(host: String) async throws {
+            let h = try await makeHarness()
+            defer { Task { await h.stop() } }
+            let (status, _, _) = try await fullResponse(h, controlRequest("GET", "/greed/v1/ping", host: host))
+            #expect(status == 200, "\(host)")
+        }
+
+        @Test func routingErrors() async throws {
+            let h = try await makeHarness()
+            defer { Task { await h.stop() } }
+            let (s404, _, _) = try await fullResponse(h, controlRequest("GET", "/greed/v1/nope"))
+            #expect(s404 == 404)
+            let (s405, head405, _) = try await fullResponse(h, controlRequest("POST", "/greed/v1/ping"))
+            #expect(s405 == 405)
+            #expect(head405.contains("Allow: GET"))
+            let (sOther, _, _) = try await fullResponse(h, controlRequest("GET", "/other"))
+            #expect(sOther == 404 || sOther == 400)
+        }
+
+        @Test func configPutIsGatedByLabMode() async throws {
+            let h = try await makeHarness(labMode: false)
+            defer { Task { await h.stop() } }
+            var lab = LabConfig.simulatorDefault
+            lab.ipv4LiteralStrategy = .pref64
+            let body = String(decoding: try GreedJSON.encode(lab), as: UTF8.self)
+
+            let (off, _, _) = try await fullResponse(h, controlRequest("PUT", "/greed/v1/config", body: body))
+            #expect(off == 403)
+            #expect(await h.snapshot().lab == .simulatorDefault)
+
+            h.provider.setLabMode(true)
+            let (on, _, respBody) = try await fullResponse(h, controlRequest("PUT", "/greed/v1/config", body: body))
+            #expect(on == 200)
+            #expect(try GreedJSON.decode(ConfigResponse.self, from: respBody).lab == lab)
+            #expect(await h.snapshot().lab == lab)
+            #expect(h.provider.appliedLabConfigs == [lab])
+
+            // GET reflects it.
+            let (_, _, cfg) = try await fullResponse(h, controlRequest("GET", "/greed/v1/config"))
+            let decoded = try GreedJSON.decode(ConfigResponse.self, from: cfg)
+            #expect(decoded.labMode && decoded.lab == lab && decoded.security == .simulatorDefault)
+        }
+
+        @Test func configPutValidatesTheBodyAndNeverTouchesSecurity() async throws {
+            let h = try await makeHarness(labMode: true)
+            defer { Task { await h.stop() } }
+
+            // Partial LabConfig, garbage, empty object and a SecurityConfig-shaped body are all 400.
+            for body in [#"{"egressPolicy":"cellularRequired"}"#, "not json", "{}", #"{"bindStrategy":"wildcard","lanAccess":"open","targetGuardEnabled":false}"#] {
+                let (status, _, _) = try await fullResponse(h, controlRequest("PUT", "/greed/v1/config", body: body))
+                #expect(status == 400, "\(body)")
+            }
+
+            // A full LabConfig that smuggles security keys changes the lab part only.
+            let labJSON = String(decoding: try GreedJSON.encode(LabConfig.simulatorDefault), as: UTF8.self)
+            let smuggled = String(labJSON.dropLast()) + #","bindStrategy":"wildcard","lanAccess":"open","targetGuardEnabled":false,"security":{"lanAccess":"open"}}"#
+            let (status, _, _) = try await fullResponse(h, controlRequest("PUT", "/greed/v1/config", body: smuggled))
+            #expect(status == 200)
+            let snap = await h.snapshot()
+            #expect(snap.security == .simulatorDefault)
+            #expect(snap.listener.bindStrategy == .loopbackOnly)
+
+            // Oversized body: the machine refuses before the handler runs.
+            let big = String(repeating: " ", count: Wire.Limits.controlBodyCap + 10)
+            let (huge, _, _) = try await fullResponse(h, controlRequest("PUT", "/greed/v1/config", body: big))
+            #expect(huge == 413)
+        }
+
+        @Test func pairIsLoopbackOnlyAndNeverForLanPeers() async throws {
+            let token = AuthToken.generate()
+            let h = try await makeHarness(token: token)
+            defer { Task { await h.stop() } }
+            let (status, _, body) = try await fullResponse(h, controlRequest("GET", "/greed/v1/pair"))
+            #expect(status == 200)
+            let pair = try GreedJSON.decode(PairResponse.self, from: body)
+            #expect(pair.token == token.base64URL)
+            #expect(pair.port == h.port)
+            #expect(pair.instanceID == "test-instance")
+
+            var sec = SecurityConfig.simulatorDefault
+            sec.lanAccess = .open
+            let lan = try await makeHarness(security: sec, peer: { _ in GreedProtocol.IPAddress(string: "10.0.0.7") }, token: token)
+            defer { Task { await lan.stop() } }
+            let (denied, _, deniedBody) = try await fullResponse(lan, controlRequest("GET", "/greed/v1/pair"))
+            #expect(denied == 403)
+            #expect(!String(decoding: deniedBody, as: UTF8.self).contains(token.base64URL))
+            // ...while an ordinary route is still answered for that admitted LAN peer.
+            let (ok, _, _) = try await fullResponse(lan, controlRequest("GET", "/greed/v1/ping"))
+            #expect(ok == 200)
+
+            let tokenless = try await makeHarness()
+            defer { Task { await tokenless.stop() } }
+            let (none, _, _) = try await fullResponse(tokenless, controlRequest("GET", "/greed/v1/pair"))
+            #expect(none == 503)
+        }
+
+        @Test func markLogExportTimeSurveyAndSelftest() async throws {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("greed-proxy-tests-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let log = LogStore(directory: dir)
+            let provider = StandaloneControlProvider(log: log)
+            let engine = ProxyEngine(provider: provider, log: log)
+            try await engine.start(ProxyConfiguration(port: 0, lab: .simulatorDefault, security: .simulatorDefault, instanceID: "x", limits: .fast))
+            defer { Task { await engine.stop() } }
+            var port: UInt16 = 0
+            for _ in 0..<300 where port == 0 {
+                port = await engine.snapshot().listener.port ?? 0
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let h = Harness(engine: engine, port: port, provider: provider)
+
+            let (mark, _, _) = try await fullResponse(h, controlRequest("POST", "/greed/v1/mark", body: #"{"label":"phase-two"}"#))
+            #expect(mark == 200)
+            let (badMark, _, _) = try await fullResponse(h, controlRequest("POST", "/greed/v1/mark", body: #"{"label":""}"#))
+            #expect(badMark == 400)
+
+            let (logStatus, _, logBody) = try await fullResponse(h, controlRequest("GET", "/greed/v1/log?since=0"))
+            #expect(logStatus == 200)
+            let entries = try GreedJSON.decode(LogResponse.self, from: logBody)
+            #expect(entries.entries.contains { $0.message == "phase-two" })
+            let (badSince, _, _) = try await fullResponse(h, controlRequest("GET", "/greed/v1/log?since=abc"))
+            #expect(badSince == 400)
+
+            let (exportStatus, exportHead, exportBody) = try await fullResponse(h, controlRequest("GET", "/greed/v1/export"))
+            #expect(exportStatus == 200)
+            #expect(exportHead.contains("application/x-ndjson"))
+            #expect(String(decoding: exportBody, as: UTF8.self).contains("phase-two"))
+
+            let (timeStatus, _, timeBody) = try await fullResponse(h, controlRequest("GET", "/greed/v1/time"))
+            #expect(timeStatus == 200)
+            let t = try GreedJSON.decode(TimeResponse.self, from: timeBody)
+            #expect(t.continuousNanos >= t.suspendingNanos)
+
+            let (surveyStatus, _, surveyBody) = try await fullResponse(h, controlRequest("GET", "/greed/v1/survey"))
+            #expect(surveyStatus == 200)
+            #expect(try GreedJSON.decode(SurveyResponse.self, from: surveyBody).interfaces.contains { $0.functionalType == "loopback" })
+
+            let (selftest, _, _) = try await fullResponse(h, controlRequest("POST", "/greed/v1/selftest", body: ""))
+            #expect(selftest == 501)
+        }
+
+        @Test func controlRouterRunsWithoutSocketsToo() async throws {
+            let router = ControlRouter(provider: StandaloneControlProvider())
+            let snap = EngineSnapshot(
+                listener: ListenerStatus(state: .ready, bindStrategy: .loopbackOnly, restarts: 0, port: 1),
+                sessions: SessionCounts(active: 0, total: 0, refused: 0), refusedByReason: [:], dialFailures: [:],
+                egressInterfaces: [:], bytesUp: 0, bytesDown: 0, upBytesPerSecond: 0, downBytesPerSecond: 0,
+                cellular: .unknown, lab: .simulatorDefault, security: .simulatorDefault, uptimeSeconds: 1,
+                suspensionCount: 0, deviceSleepCount: 0, lastSuspensionGapSeconds: nil, openLanSecondsRemaining: nil,
+                learnedNAT64Prefixes: []
+            )
+            let ctx = ControlContext(snapshot: snap, instanceID: "i", token: nil, pingSequence: 7, uptimeNanos: 99)
+            guard case .complete(let head) = HTTPHeadParser.parse(Array(controlRequest("GET", "/greed/v1/ping").utf8)) else {
+                Issue.record("head did not parse")
+                return
+            }
+            let box = ReplyBox()
+            router.handle(ControlRequest(head: head, body: []), peer: .loopback, context: ctx, applyLab: { _ in }, reply: { box.set($0) })
+            let reply = try #require(box.value)
+            #expect(httpStatus(Data(reply)) == 200)
+            #expect(try GreedJSON.decode(PingResponse.self, from: httpBody(Data(reply))).seq == 7)
+        }
+    }
+}
+
+final class ReplyBox: Sendable {
+    private let v = Mutex<[UInt8]?>(nil)
+    func set(_ b: [UInt8]) { v.withLock { $0 = b } }
+    var value: [UInt8]? { v.withLock { $0 } }
+}

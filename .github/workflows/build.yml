@@ -1,0 +1,101 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+
+jobs:
+  build:
+    name: Tests, unsigned IPA, Mac app
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      # Full history: the version comes from `git describe` and the build number from the commit count.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          scripts/ci-install-xcodegen.sh
+      - name: Tests
+        run: make test
+      - name: Unsigned IPA
+        run: make ipa
+      - name: Mac app
+        run: make mac
+      - name: Checksums
+        run: cd build/out && shasum -a 256 *.ipa *.zip | tee SHA256SUMS.txt
+      - name: Locate IPA
+        id: ipa
+        run: echo "path=$(ls build/out/*-unsigned.ipa)" >> "$GITHUB_OUTPUT"
+      # archive: false uploads the file as is, so the run page offers a real .ipa instead of a zip around it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.ipa.outputs.path }}
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: greed-extras
+          path: |
+            build/out/*.zip
+            build/out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  smoke:
+    name: Simulator smoke test
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-install-xcodegen.sh
+      - run: make smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: greed-smoke
+          path: build/out/smoke.png
+          if-no-files-found: warn
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -lR dist
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          files: |
+            dist/*.ipa
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

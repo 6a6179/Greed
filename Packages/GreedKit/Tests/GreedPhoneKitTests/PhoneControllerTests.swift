@@ -1,0 +1,271 @@
+#if os(iOS)
+import Foundation
+import GreedPhoneKit
+import GreedProtocol
+import GreedProxy
+import GreedSupport
+import GreedTestSupport
+import Network
+import Synchronization
+import Testing
+
+/// Runs the real controller and engine in the iOS Simulator and talks to it over loopback with raw HTTP.
+extension SocketTests {
+@Suite("PhoneController in the simulator")
+@MainActor
+struct PhoneControllerTests {
+    struct Rig {
+        var controller: PhoneController
+        var dir: TempDirectory
+        var defaults: UserDefaults
+        var defaultsName: String
+        var origin: LocalOrigin
+    }
+
+    func makeRig(smoke: Bool = true, labMode: Bool = true, autostart: Bool = false) async throws -> Rig {
+        let origin = try await LocalOrigin.start(.http)
+        let dir = TempDirectory()
+        let (defaults, name) = makeDefaults()
+        let endpoints = DiagnosticsEndpoints(
+            publicIP: ProbeEndpoint(host: "127.0.0.1", port: origin.port, path: "/ip", tls: false),
+            speed: ProbeEndpoint(host: "127.0.0.1", port: origin.port, path: "/bytes/1000?seed=1", tls: false)
+        )
+        let env = PhoneEnvironment(
+            launch: LaunchOptions(autostart: autostart, smoke: smoke, labMode: labMode), defaults: defaults,
+            pairingDirectory: dir.url.appendingPathComponent("support"), logDirectory: dir.url.appendingPathComponent("logs"),
+            isSimulator: true, appVersion: "test", gitSHA: "abc123", signing: SigningInfo(bundleID: "test.bundle", backgroundModes: [], profile: nil),
+            audit: InfoPlistAudit(backgroundModes: [], hasLocationUsageDescription: false), endpoints: endpoints, port: 0
+        )
+        return Rig(controller: PhoneController(environment: env), dir: dir, defaults: defaults, defaultsName: name, origin: origin)
+    }
+
+    func waitUntil(_ what: String, timeout: Double = 8, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("timed out waiting for \(what)")
+        return false
+    }
+
+    func request(_ port: UInt16, _ method: String, _ path: String, body: Data = Data()) async -> (status: Int, body: Data) {
+        await RawHTTP.request(port: port, method: method, path: path, body: body)
+    }
+
+    @Test func smokeStartServesTheControlAPIAndStops() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        c.scenePhaseChanged(.active)
+        c.start()
+        #expect(c.isStarting)
+        guard await waitUntil("running with a port", { c.isRunning && c.listener.port != nil && c.listener.state == .ready }) else { return }
+        let port = try #require(c.listener.port)
+
+        let status = await request(port, "GET", "/greed/v1/status")
+        #expect(status.status == 200)
+        let decoded = try GreedJSON.decode(StatusResponse.self, from: status.body)
+        #expect(decoded.apiVersion == Wire.apiVersion)
+        #expect(decoded.instanceID == c.instanceID)
+        #expect(decoded.isSimulator && decoded.labMode)
+        #expect(decoded.appVersion == "test" && decoded.gitSHA == "abc123" && decoded.bundleID == "test.bundle")
+        #expect(decoded.appState == .active)
+        #expect(decoded.signingExpiry == nil && decoded.backgroundModes.isEmpty)
+        #expect(decoded.keepalive == KeepaliveStatus())
+        #expect(decoded.egressPolicy == .systemDefault)
+        #expect(decoded.listener.bindStrategy == .loopbackOnly)
+
+        let time = await request(port, "GET", "/greed/v1/time")
+        #expect(time.status == 200)
+        _ = try GreedJSON.decode(TimeResponse.self, from: time.body)
+
+        let survey = await request(port, "GET", "/greed/v1/survey")
+        #expect(try GreedJSON.decode(SurveyResponse.self, from: survey.body).interfaces.contains { $0.name == "lo0" })
+
+        c.stop()
+        #expect(!c.isRunning)
+        #expect(c.listener.state == .idle)
+    }
+
+    @Test func pairingTokenIsServedToLoopbackAndNeverLogged() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        c.start()
+        guard await waitUntil("listener", { c.listener.port != nil && c.listener.state == .ready }) else { return }
+        let port = try #require(c.listener.port)
+
+        let pair = await request(port, "GET", "/greed/v1/pair")
+        #expect(pair.status == 200, "body: \(String(decoding: pair.body, as: UTF8.self))")
+        let decoded = try GreedJSON.decode(PairResponse.self, from: pair.body)
+        #expect(decoded.instanceID == c.instanceID)
+        let token = decoded.token
+        #expect(AuthToken(base64URL: token) != nil)
+
+        c.log.info("test", "the token is \(token) honestly", fields: ["t": token])
+        let export = String(decoding: Data(try Data(contentsOf: c.makeLogExportFile())), as: UTF8.self)
+        #expect(!export.contains(token))
+        #expect(export.contains("[redacted]") || !export.contains("the token is \(token)"))
+
+        let before = token
+        c.rotateToken()
+        let after = try GreedJSON.decode(PairResponse.self, from: await request(port, "GET", "/greed/v1/pair").body)
+        #expect(after.token != before)
+        #expect(after.instanceID == c.instanceID)
+        c.stop()
+    }
+
+    @Test func labConfigOverTheAPIIsAdoptedButNotPersistedInSmoke() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        c.start()
+        guard await waitUntil("listener", { c.listener.port != nil && c.listener.state == .ready }) else { return }
+        let port = try #require(c.listener.port)
+
+        var lab = c.lab
+        lab.ipv4LiteralStrategy = .gaiSynthesis
+        lab.keepalive = .allOff
+        let put = await request(port, "PUT", "/greed/v1/config", body: Data(try GreedJSON.encode(lab)))
+        #expect(put.status == 200)
+        guard await waitUntil("lab adoption", { c.lab.ipv4LiteralStrategy == .gaiSynthesis }) else { return }
+        #expect(rig.defaults.data(forKey: PhoneSettingsStore.labKey) == nil)
+
+        // Security fields smuggled into the body are ignored.
+        let sneaky = #"{"egressPolicy":"systemDefault","ipv4LiteralStrategy":"direct","verifyCellularOnReady":false,"keepalive":{"foregroundHold":false,"stayAwakeWhileCharging":false,"silentAudio":false,"location":false,"audioVariant":"silence"},"lanAccess":"open"}"#
+        let second = await request(port, "PUT", "/greed/v1/config", body: Data(sneaky.utf8))
+        #expect(second.status == 200)
+        #expect(c.security.lanAccess == .off)
+
+        c.setLabMode(false)
+        let denied = await request(port, "PUT", "/greed/v1/config", body: Data(try GreedJSON.encode(lab)))
+        #expect(denied.status == 403)
+        c.stop()
+    }
+
+    @Test func nonSmokeRunPersistsLabAndSecurityButNeverOpenLan() async throws {
+        let rig = try await makeRig(smoke: false, labMode: false)
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.updateLab { $0.keepalive = .allOff; $0.ipv4LiteralStrategy = .pref64 }
+        c.updateSecurity { $0.lanAccess = .open }
+        #expect(c.security.lanAccess == .open)
+        let store = PhoneSettingsStore(defaults: rig.defaults)
+        let loaded = store.load(isSimulator: true)
+        #expect(loaded.lab.ipv4LiteralStrategy == .pref64)
+        #expect(loaded.security.lanAccess == .off)
+    }
+
+    @Test func selftestOverTheAPIReturnsAReportAndFeedsTheExport() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        c.start()
+        guard await waitUntil("listener", { c.listener.port != nil && c.listener.state == .ready }) else { return }
+        let port = try #require(c.listener.port)
+
+        let reply = await request(port, "POST", "/greed/v1/selftest")
+        #expect(reply.status == 200)
+        let report = try GreedJSON.decode(SelftestReport.self, from: reply.body)
+        #expect(report.isSimulator)
+        #expect(report.contexts.first?.result?.address == "198.51.100.7")
+        #expect(c.lastSelftest == report)
+
+        let export = await request(port, "GET", "/greed/v1/export")
+        #expect(export.status == 200)
+        #expect(String(decoding: export.body, as: UTF8.self).contains("198.51.100.7"))
+        c.stop()
+    }
+
+    @Test func restartAfterStopWorksAndWipeResetsIdentity() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        for _ in 0..<2 {
+            c.start()
+            guard await waitUntil("listener", { c.isRunning && c.listener.state == .ready }) else { return }
+            c.stop()
+            guard await waitUntil("idle", { c.listener.state == .idle && !c.isRunning }) else { return }
+        }
+        let before = c.instanceID
+        c.wipeData()
+        #expect(c.instanceID != before)
+        #expect(c.lab == .simulatorDefault)
+    }
+
+    @Test func journalWritesTheExitMarkerAndClassifiesTheNextLaunch() async throws {
+        let rig = try await makeRig(smoke: false, labMode: false)
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        #expect(c.journal.previousExit == .firstLaunch)
+        c.scenePhaseChanged(.active)
+        c.scenePhaseChanged(.background)
+        let marker = ExitMarkerStore(defaults: rig.defaults).read()
+        #expect(marker == ExitMarker(phase: .background, serving: false))
+        #expect(ExitMarker.classify(marker) == .terminatedInBackground)
+        #expect(c.journal.entries.contains { $0.kind == "scene" && $0.detail == "background" })
+    }
+}
+
+}
+
+/// A bare-bones HTTP/1.1 client over `NWConnection`, enough to read one `Connection: close` response.
+enum RawHTTP {
+    static func request(port: UInt16, method: String, path: String, body: Data) async -> (status: Int, body: Data) {
+        let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        let queue = DispatchQueue(label: "app.greed.test.rawhttp")
+        var head = "\(method) \(path) HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Greed: 1\r\nConnection: close\r\n"
+        if !body.isEmpty { head += "Content-Length: \(body.count)\r\nContent-Type: application/json\r\n" }
+        head += "\r\n"
+        let payload = Data(head.utf8) + body
+        let received = Mutex(Data())
+
+        return await withCheckedContinuation { (continuation: CheckedContinuation<(status: Int, body: Data), Never>) in
+            let finished = Mutex(false)
+            let finish: @Sendable () -> Void = {
+                guard finished.withLock({ done in
+                    if done { return false }
+                    done = true
+                    return true
+                }) else { return }
+                connection.cancel()
+                let data = received.withLock { $0 }
+                continuation.resume(returning: parse(data))
+            }
+            @Sendable func readMore() {
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                    if let data { received.withLock { $0.append(data) } }
+                    if isComplete || error != nil { finish() } else { readMore() }
+                }
+            }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    connection.send(content: payload, completion: .contentProcessed { _ in })
+                    readMore()
+                case .failed, .cancelled:
+                    finish()
+                default: break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 15) { finish() }
+        }
+    }
+
+    static func parse(_ data: Data) -> (status: Int, body: Data) {
+        let separator = Data("\r\n\r\n".utf8)
+        guard let range = data.range(of: separator) else { return (0, Data()) }
+        let head = String(decoding: data[..<range.lowerBound], as: UTF8.self)
+        let status = head.split(separator: " ").dropFirst().first.flatMap { Int($0) } ?? 0
+        return (status, data[range.upperBound...])
+    }
+}
+#endif

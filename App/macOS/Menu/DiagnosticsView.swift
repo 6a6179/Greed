@@ -1,0 +1,126 @@
+import AppKit
+import GreedLink
+import GreedProtocol
+import SwiftUI
+
+struct DiagnosticsView: View {
+    let model: AppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                summary
+                counters
+                probeHistory
+                selftest
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minWidth: 620, minHeight: 560)
+    }
+
+    private var summary: some View {
+        let p = model.presentation
+        return HStack(alignment: .firstTextBaseline) {
+            Image(systemName: p.glyph.symbolName).font(.title)
+            VStack(alignment: .leading) {
+                Text(p.headline).font(.title3.bold())
+                if let fix = p.fix { Text(fix).foregroundStyle(.secondary) }
+            }
+            Spacer()
+            Button("Probe now") { model.probeNow() }.disabled(!model.isOn)
+            Button("Copy state as JSON") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(model.reportJSON(), forType: .string)
+            }
+        }
+    }
+
+    private var counters: some View {
+        GroupBox("Counters") {
+            if let s = model.snapshot {
+                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 4) {
+                    section("Mac forwarder")
+                    row("Listener", "\(s.forwarder.phase.rawValue) on \(s.forwarder.port.map { "127.0.0.1:\($0)" } ?? "none")")
+                    row("Fast reject", s.forwarder.fastReject ? "on (phone not serving)" : "off")
+                    row("Sessions", "\(s.forwarder.activeSessions) active, \(s.forwarder.totalSessions) total")
+                    row("Rejected at once", "\(s.forwarder.rejectedSessions)")
+                    row("Dial failures", "\(s.forwarder.dialFailures)")
+                    row("Up", "\(Format.bytes(s.forwarder.bytesUp)), \(Format.rate(s.forwarder.upBytesPerSecond))")
+                    row("Down", "\(Format.bytes(s.forwarder.bytesDown)), \(Format.rate(s.forwarder.downBytesPerSecond))")
+                    if let phone = s.phone { phoneRows(phone) }
+                }
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(4)
+            } else {
+                Text("Turn Greed on to see counters.").foregroundStyle(.secondary).padding(4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func phoneRows(_ phone: StatusResponse) -> some View {
+        section("iPhone")
+        row("Build", "\(phone.appVersion) (\(phone.gitSHA)), API \(phone.apiVersion)\(phone.isSimulator ? ", simulator" : "")")
+        row("App state", "\(phone.appState.rawValue), up \(Format.duration(phone.uptimeSeconds))")
+        row("Listener", "\(phone.listener.state.rawValue), \(phone.listener.bindStrategy.rawValue), \(phone.listener.restarts) restarts")
+        row("Sessions", "\(phone.sessions.active) active, \(phone.sessions.total) total, \(phone.sessions.refused) refused")
+        row("Traffic", "up \(Format.bytes(phone.bytesUp)), down \(Format.bytes(phone.bytesDown))")
+        row("Egress policy", phone.egressPolicy.rawValue)
+        row("Cellular", "\(phone.cellular.status.rawValue)\(phone.cellular.interfaceName.map { " on \($0)" } ?? "")\(phone.cellular.unsatisfiedReason.map { " (\($0))" } ?? "")")
+        row("Suspensions", "\(phone.suspensionCount)\(phone.lastSuspensionGapSeconds.map { ", last gap \(Format.duration($0))" } ?? "")")
+        row("Hotspot", phone.hotspotActive ? "active" : "off")
+        row("LAN access", phone.lanAccess.rawValue)
+        row("Lab mode", phone.labMode ? "on" : "off")
+        row("Signing expiry", phone.signingExpiry ?? "unknown")
+    }
+
+    private func section(_ title: String) -> some View {
+        GridRow { Text(title).font(.callout.bold()).gridCellColumns(2).padding(.top, 6) }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).foregroundStyle(.secondary)
+            Text(value).textSelection(.enabled)
+        }
+    }
+
+    private var probeHistory: some View {
+        GroupBox("Probe history") {
+            if model.history.isEmpty {
+                Text("No probes yet.").foregroundStyle(.secondary).padding(4)
+            } else {
+                Table(model.history.reversed()) {
+                    TableColumn("Time") { Text(Format.clock($0.at)).monospacedDigit() }.width(80)
+                    TableColumn("State") { Text($0.state.rawValue) }.width(130)
+                    TableColumn("Latency") { Text($0.milliseconds.map { String(format: "%.0f ms", $0) } ?? "-").monospacedDigit() }.width(80)
+                    TableColumn("Detail") { Text($0.detail ?? "") }
+                }
+                .frame(height: 220)
+            }
+        }
+    }
+
+    private var selftest: some View {
+        GroupBox("Phone self-test") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("Run self-test") { model.runSelftest() }.disabled(model.snapshot?.phone == nil || model.egress == .running)
+                    if model.egress == .running { ProgressView().controlSize(.small) }
+                    if case .unavailable(let why) = model.egress { Text(why).foregroundStyle(.secondary) }
+                }
+                if let text = model.selftestText {
+                    ScrollView {
+                        Text(text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 160)
+                }
+            }
+            .padding(4)
+        }
+    }
+}

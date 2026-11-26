@@ -1,0 +1,286 @@
+#if os(macOS)
+import Dispatch
+import Foundation
+import GreedProtocol
+import GreedProxy
+import GreedSupport
+import Network
+import Synchronization
+
+/// Accepts connections on `127.0.0.1` and relays each one, untouched, to a fresh stream to the phone's proxy port.
+///
+/// It never looks at the payload. The phone does the proxy protocol, so this layer is only a pipe with counters, a cap,
+/// and a fast-reject mode for when the phone is known not to be serving.
+///
+/// Like `Relay`, it is confined to one serial queue and is `@unchecked Sendable` for that reason; the public methods
+/// hop onto the queue themselves.
+public final class LinkForwarder: @unchecked Sendable {
+    public enum ListenerPhase: String, Sendable, Codable { case idle, listening, failed }
+
+    public struct Snapshot: Sendable, Equatable, Codable {
+        public var phase: ListenerPhase
+        public var port: UInt16?
+        public var lastError: String?
+        public var fastReject: Bool
+        public var activeSessions: Int
+        public var totalSessions: UInt64
+        /// Clients turned away at once: fast-reject mode or over the session cap.
+        public var rejectedSessions: UInt64
+        /// Clients dropped because the stream to the phone could not be opened.
+        public var dialFailures: UInt64
+        public var bytesUp: UInt64
+        public var bytesDown: UInt64
+        public var upBytesPerSecond: Double
+        public var downBytesPerSecond: Double
+    }
+
+    public enum StartError: Error, Sendable, Equatable {
+        case noFreePort(first: UInt16, tried: Int, lastError: String)
+        case alreadyStarted
+    }
+
+    private struct Session {
+        var client: NWConnection
+        var dial: Task<Void, Never>?
+        var relay: Relay?
+    }
+
+    private let queue = DispatchQueue(label: "app.greed.link-forwarder")
+    private let dialer: Mutex<PhoneDialer>
+    private let maxSessions: Int
+
+    // Everything below is touched only on `queue`.
+    private var listener: NWListener?
+    private var phase = ListenerPhase.idle
+    private var port: UInt16?
+    private var lastError: String?
+    private var fastReject = false
+    private var sessions: [Int: Session] = [:]
+    private var nextID = 0
+    private var total: UInt64 = 0
+    private var rejected: UInt64 = 0
+    private var dialFailures: UInt64 = 0
+    private var finishedUp: UInt64 = 0
+    private var finishedDown: UInt64 = 0
+    private var upMeter = ByteRateMeter(window: 5)
+    private var downMeter = ByteRateMeter(window: 5)
+    private var lastUp: UInt64 = 0
+    private var lastDown: UInt64 = 0
+    private var timer: (any DispatchSourceTimer)?
+
+    public init(dialer: PhoneDialer, maxSessions: Int = 512) {
+        self.dialer = Mutex(dialer)
+        self.maxSessions = maxSessions
+    }
+
+    /// Binds `127.0.0.1:preferredPort`, or the next free port up to `portAttempts` ports on, and returns the bound port.
+    /// `preferredPort` 0 asks the kernel for any free port. There is no local endpoint reuse: a port held by another
+    /// process is skipped, never shared.
+    public func start(preferredPort: UInt16 = Wire.macForwarderPort, portAttempts: Int = 16) async throws -> UInt16 {
+        let alreadyStarted = queue.sync { listener != nil }
+        if alreadyStarted { throw StartError.alreadyStarted }
+        var lastFailure = "no attempt made"
+        let attempts = preferredPort == 0 ? 1 : portAttempts
+        for offset in 0..<attempts {
+            let candidate = preferredPort == 0 ? 0 : UInt16(truncatingIfNeeded: Int(preferredPort) + offset)
+            if preferredPort != 0, Int(preferredPort) + offset > 65535 { break }
+            do {
+                return try await bind(candidate)
+            } catch {
+                lastFailure = "\(error)"
+                queue.sync { lastError = lastFailure }
+            }
+        }
+        throw StartError.noFreePort(first: preferredPort, tried: attempts, lastError: lastFailure)
+    }
+
+    private func bind(_ candidate: UInt16) async throws -> UInt16 {
+        let parameters = NWParameters.tcp
+        parameters.acceptLocalOnly = true
+        let port = NWEndpoint.Port(rawValue: candidate) ?? .any
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
+        let listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [self] connection in accept(connection) }
+        let bound: UInt16 = try await withCheckedThrowingContinuation { continuation in
+            let once = OneShot(continuation)
+            listener.stateUpdateHandler = { [self] state in
+                switch state {
+                case .ready:
+                    once.resume(returning: listener.port?.rawValue ?? candidate)
+                case .failed(let error):
+                    listener.cancel()
+                    once.resume(throwing: StreamError(error))
+                    listenerFailed(listener, "\(error)")
+                case .waiting(let error):
+                    // A port that cannot be taken shows up as waiting before it ever becomes ready.
+                    listener.cancel()
+                    once.resume(throwing: StreamError(error))
+                case .cancelled:
+                    once.resume(throwing: StreamError.cancelled)
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        queue.sync {
+            self.listener = listener
+            self.port = bound
+            self.phase = .listening
+            self.lastError = nil
+            startTimer()
+        }
+        return bound
+    }
+
+    private func listenerFailed(_ failed: NWListener, _ message: String) {
+        guard listener === failed else { return }
+        phase = .failed
+        lastError = message
+    }
+
+    /// Closes the listener and every session.
+    public func stop() {
+        queue.sync {
+            listener?.cancel()
+            listener = nil
+            port = nil
+            phase = .idle
+            timer?.cancel()
+            timer = nil
+            for (id, session) in sessions { tearDown(id: id, session: session) }
+        }
+    }
+
+    /// While on, new clients are reset at once. The supervisor turns it on when the phone is not serving, so a browser
+    /// gets an immediate failure instead of hanging for a dial timeout.
+    public func setFastReject(_ on: Bool) { queue.sync { fastReject = on } }
+
+    public func replaceDialer(_ new: PhoneDialer) { dialer.withLock { $0 = new } }
+
+    public func snapshot() -> Snapshot {
+        queue.sync {
+            var up = finishedUp
+            var down = finishedDown
+            for session in sessions.values {
+                up &+= session.relay?.bytesToUpstream ?? 0
+                down &+= session.relay?.bytesToClient ?? 0
+            }
+            let now = Self.seconds()
+            return Snapshot(
+                phase: phase, port: port, lastError: lastError, fastReject: fastReject, activeSessions: sessions.count,
+                totalSessions: total, rejectedSessions: rejected, dialFailures: dialFailures, bytesUp: up, bytesDown: down,
+                upBytesPerSecond: upMeter.bytesPerSecond(at: now), downBytesPerSecond: downMeter.bytesPerSecond(at: now)
+            )
+        }
+    }
+
+    // MARK: Sessions (on `queue`)
+
+    private func accept(_ client: NWConnection) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        total &+= 1
+        client.start(queue: queue)
+        if fastReject || sessions.count >= maxSessions {
+            rejected &+= 1
+            client.forceCancel()
+            return
+        }
+        let id = nextID
+        nextID += 1
+        sessions[id] = Session(client: client)
+        // Until the relay takes over, only a dead client matters: its death abandons the dial.
+        client.stateUpdateHandler = { [self] state in
+            switch state {
+            case .failed, .cancelled:
+                abandon(id: id)
+            default:
+                break
+            }
+        }
+        let dial = dialer.withLock { $0 }
+        let task = Task { [self] in
+            do {
+                let upstream = try await dial.dial(queue)
+                queue.async { [self] in attach(id: id, upstream: upstream) }
+            } catch {
+                queue.async { [self] in dialFailed(id: id) }
+            }
+        }
+        sessions[id]?.dial = task
+    }
+
+    private func attach(id: Int, upstream: NWConnection) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let session = sessions[id], session.relay == nil else {
+            upstream.forceCancel()
+            return
+        }
+        let relay = Relay(client: session.client, upstream: upstream, queue: queue) { [self] _ in
+            finish(id: id)
+        }
+        sessions[id]?.relay = relay
+        relay.start()
+    }
+
+    private func dialFailed(id: Int) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let session = sessions.removeValue(forKey: id) else { return }
+        dialFailures &+= 1
+        session.client.stateUpdateHandler = nil
+        session.client.forceCancel()
+    }
+
+    private func abandon(id: Int) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let session = sessions[id], session.relay == nil else { return }
+        sessions[id] = nil
+        session.dial?.cancel()
+        session.client.stateUpdateHandler = nil
+        session.client.cancel()
+    }
+
+    private func finish(id: Int) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let session = sessions.removeValue(forKey: id) else { return }
+        finishedUp &+= session.relay?.bytesToUpstream ?? 0
+        finishedDown &+= session.relay?.bytesToClient ?? 0
+    }
+
+    private func tearDown(id: Int, session: Session) {
+        session.dial?.cancel()
+        if let relay = session.relay {
+            relay.forceCancel()
+        } else {
+            session.client.stateUpdateHandler = nil
+            session.client.forceCancel()
+        }
+        sessions[id] = nil
+    }
+
+    // MARK: Rates
+
+    private func startTimer() {
+        timer?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: queue)
+        source.schedule(deadline: .now() + 1, repeating: 1)
+        source.setEventHandler { [self] in
+            var up = finishedUp
+            var down = finishedDown
+            for session in sessions.values {
+                up &+= session.relay?.bytesToUpstream ?? 0
+                down &+= session.relay?.bytesToClient ?? 0
+            }
+            let now = Self.seconds()
+            upMeter.record(up &- lastUp, at: now)
+            downMeter.record(down &- lastDown, at: now)
+            lastUp = up
+            lastDown = down
+        }
+        source.resume()
+        timer = source
+    }
+
+    private static func seconds() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
+}
+#endif
