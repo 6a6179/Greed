@@ -39,3 +39,9 @@ The result of each device test, filled in by hand after running [DEVICE-TESTS.md
 R1 decides whether the project works on your plan. Record the decision and the date here.
 
 **2026-11-26: go on speed.** Traffic the phone re-originates is not held to the hotspot throttle, except plain HTTP that names a desktop browser in its `User-Agent`. HTTPS hides that header and ran at full speed. The same day it also worked with the cable out, over the phone's own hotspot (T8 and the hotspot case of T14). Still open: the billing check (T10), the full-length T3, T4 to T7, T9, and most of the root helper tests (a first Full tunnel run is in T13).
+
+## Found while in use
+
+**2026-11-26, Full tunnel over the phone's hotspot, app build `b5c556d`.** Several times in half an hour the Mac lost the link and reported the phone as asleep, with the kill switch blocking traffic for a few seconds each time. The phone's own journal showed no suspension in almost three hours, most of it locked. The cause was a limit of 64 simultaneous connections for any client that is not on USB: the Mac had 59 to 67 connections open just before most of the drops, and the phone had refused about half of all connections it ever received. At the limit it also refused the Mac's health check, and the Mac took one refused check as a lost route and two as a phone that was gone.
+
+Changed since, and not yet run on a phone: the paired Mac gets the full limit once it has answered the token challenge, a health check is answered even when the phone is full, one missed check over the LAN no longer drops the route, a LAN link takes three misses to count as lost, and a phone that answers that it is full is treated as serving. Check on the next session that the Mac holds past 64 connections with no drop, and read the refusal reasons the phone now reports.
