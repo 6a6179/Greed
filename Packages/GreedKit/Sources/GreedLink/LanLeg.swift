@@ -171,6 +171,12 @@ final class LanState {
         }
     }
 
+    /// The phone answered that it is at its connection limit: it is still the active link, and that is no error.
+    func noteAtCapacity(_ candidate: LinkCandidate) {
+        active = candidate
+        lastError = nil
+    }
+
     func noteNotPaired() {
         active = nil
         if lastError == nil { lastError = "not paired: connect the phone over USB once with LAN fallback on" }

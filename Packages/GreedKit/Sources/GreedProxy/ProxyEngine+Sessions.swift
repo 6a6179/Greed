@@ -18,6 +18,8 @@ final class Session {
     let needsChallenge: Bool
     /// Set for a connection accepted over a cap: it learns its protocol, gets a matching refusal, and closes.
     let refusing: RefusalReason?
+    /// Set once a LAN peer has answered the challenge. Only with a token, so it is the paired Mac.
+    var lanAuthenticated = false
     var phase = Phase.starting
     var deadline: UInt64?
     var machine = HandshakeMachine()
@@ -41,6 +43,8 @@ final class Session {
     }
 
     var isRefusing: Bool { refusing != nil }
+    /// A LAN peer that has not proved it holds the token: still in the challenge, or admitted without one (open LAN).
+    var isUnauthenticatedLAN: Bool { peerClass != .loopback && !lanAuthenticated }
 }
 
 extension ProxyEngine {
@@ -82,9 +86,12 @@ extension ProxyEngine {
         var refusing: RefusalReason?
         let live = sessions.values.filter { !$0.isRefusing }
         let handshaking = live.filter { $0.phase == .starting || $0.phase == .lanAuth || $0.phase == .handshake }.count
-        if peerClass == .loopback {
-            if live.filter({ $0.peerClass == .loopback }).count >= limits.sessionCap { refusing = .overCapacity }
-        } else if live.filter({ $0.peerClass != .loopback }).count >= limits.nonLoopbackSessionCap {
+        // One cap for everything that holds descriptors, which the file-descriptor clamp bounds. Within it, a LAN peer
+        // that has not authenticated (a stranger on an open LAN, or any peer still in the challenge) has its own small
+        // allowance; once it answers the challenge it is the paired Mac and leaves that allowance.
+        if live.count >= limits.sessionCap {
+            refusing = .overCapacity
+        } else if peerClass != .loopback, live.filter(\.isUnauthenticatedLAN).count >= limits.nonLoopbackSessionCap {
             refusing = .overCapacity
         }
         if refusing == nil, handshaking >= limits.handshakingCap { refusing = .overCapacity }
@@ -111,6 +118,11 @@ extension ProxyEngine {
             self?.assumeIsolated { $0.clientStateChanged(id, state) }
         }
         connection.start(queue: queue)
+    }
+
+    private func uncountOverCapacity() {
+        guard let n = refused[.overCapacity] else { return }
+        refused[.overCapacity] = n > 1 ? n - 1 : nil
     }
 
     static func reason(for refusal: AdmissionRefusal) -> RefusalReason {
@@ -204,6 +216,7 @@ extension ProxyEngine {
                 return false
             case .authenticated(let residual):
                 s.lanAuth = nil
+                s.lanAuthenticated = true
                 s.phase = .handshake
                 s.deadline = Self.now() + Self.nanos(limits.handshakeDeadline)
                 return residual.isEmpty ? true : feedHandshake(s, residual)
@@ -472,11 +485,10 @@ extension ProxyEngine {
     // MARK: Control requests
 
     private func controlRequested(_ s: Session, _ request: ControlRequest) {
-        if s.isRefusing {
-            respond(s, Replies.http(status: 503))
-            return
-        }
         guard let config else { return }
+        // A control request needs no outbound connection, so a connection held over a cap is served instead of refused.
+        // It was counted as a refusal on arrival; it is not one.
+        if s.isRefusing { uncountOverCapacity() }
         s.phase = .control
         s.deadline = Self.now() + Self.nanos(limits.controlDeadline)
         pingSequence += 1

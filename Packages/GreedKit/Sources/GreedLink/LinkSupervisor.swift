@@ -22,12 +22,15 @@ public struct LinkConfiguration: Sendable {
     /// While a USB device is attached but silent and the LAN carries the traffic, how long to go between USB probes
     /// (a plug-in, an unplug or a wake probes at once).
     public var usbRecheckInterval: Double
+    /// Failed probes in a row before a working Wi-Fi link counts as lost. A phone on the Wi-Fi link answers late far more
+    /// often than one on a cable, and a lost link blocks all traffic, so it waits longer than USB's 2.
+    public var lanFailureThreshold: Int
 
     public init(
         usbmux: UsbmuxClient = UsbmuxClient(), phonePort: UInt16 = Wire.phoneProxyPort,
         forwarderPort: UInt16 = Wire.macForwarderPort, preferredUDID: String? = nil, healthyInterval: Double = 5,
         unhealthyBackoff: [Double] = [0.5, 1, 2], idleInterval: Double = 10, silenceDeadline: Double = 2, probeDeadline: Double = 5,
-        lan: LanOptions = LanOptions(), usbRecheckInterval: Double = 15
+        lan: LanOptions = LanOptions(), usbRecheckInterval: Double = 15, lanFailureThreshold: Int = 3
     ) {
         self.usbmux = usbmux
         self.phonePort = phonePort
@@ -40,6 +43,7 @@ public struct LinkConfiguration: Sendable {
         self.probeDeadline = probeDeadline
         self.lan = lan
         self.usbRecheckInterval = usbRecheckInterval
+        self.lanFailureThreshold = lanFailureThreshold
     }
 
     /// The first verdict waits for the first usbmux event, so a device that is already attached is not reported as missing.
@@ -90,6 +94,8 @@ public struct LinkSnapshot: Sendable, Equatable, Codable {
     public var usbSilent = false
     /// What the silent USB probe said, when it said anything.
     public var usbSilentDetail: String?
+    /// The phone refused the LAN health check because it is at its connection limit. It is serving, so the link is kept.
+    public var phoneAtConnectionLimit = false
 
     public var isSimulator: Bool { phone?.isSimulator ?? false }
 }
@@ -118,6 +124,7 @@ public actor LinkSupervisor {
     private var lastProbeMilliseconds: Double?
     private var usbSilent = false
     private var usbSilentDetail: String?
+    private var phoneAtLimit = false
     /// The last USB probe that failed while the LAN took over, so the LAN is not interrupted by a probe of a dead cable
     /// on every cycle.
     private var usbFailure: (deviceID: Int, outcome: ProbeOutcome, at: ContinuousClock.Instant)?
@@ -197,6 +204,7 @@ public actor LinkSupervisor {
         linkKind = .none
         usbSilent = false
         usbSilentDetail = nil
+        phoneAtLimit = false
         usbFailure = nil
         dialTarget.value = .none
         for continuation in subscribers.values { continuation.finish() }
@@ -238,7 +246,8 @@ public actor LinkSupervisor {
                 bypassWindowMinutes: lanStatus.bypassWindowMinutes
             ),
             phoneUDID: tracker.status == nil ? nil : statusUDID,
-            usbSilent: usbSilent && linkKind == .lan, usbSilentDetail: usbSilent && linkKind == .lan ? usbSilentDetail : nil
+            usbSilent: usbSilent && linkKind == .lan, usbSilentDetail: usbSilent && linkKind == .lan ? usbSilentDetail : nil,
+            phoneAtConnectionLimit: phoneAtLimit && linkKind == .lan
         )
     }
 
@@ -354,20 +363,15 @@ public actor LinkSupervisor {
                     // Nil means the device changed while the LAN was probed; the loop starts over.
                     guard let found = await lanCycle(lanState, fallbackFor: device.deviceID) else { continue }
                     if Task.isCancelled { break }
-                    if case .status = found {
+                    if found.isSuccess {
                         source = Self.lanSource
                         outcome = found
                         silentUsb = usbOutcome
-                    } else if linkKind == .lan, trackedSource == Self.lanSource {
-                        // One LAN miss is not a lost link: the route, the link kind and the tracker stay on the LAN until its
-                        // own hysteresis says it is gone. Only then does the silent cable's outcome stand.
-                        var lanTracker = tracker
-                        lanTracker.record(found)
-                        if lanTracker.state.phoneIsServing {
-                            source = Self.lanSource
-                            outcome = found
-                            silentUsb = usbOutcome
-                        }
+                    } else if lanMissIsHeld(found) {
+                        // Only when the LAN's own hysteresis says it is gone does the silent cable's outcome stand.
+                        source = Self.lanSource
+                        outcome = found
+                        silentUsb = usbOutcome
                     }
                 }
                 if source == nil {
@@ -383,6 +387,10 @@ public actor LinkSupervisor {
                 source = Self.lanSource
                 if Task.isCancelled { break }
                 outcome = found
+                if !found.isSuccess, !lanMissIsHeld(found) {
+                    dialTarget.value = .none
+                    linkKind = .none
+                }
             } else {
                 dialTarget.value = .none
                 linkKind = .none
@@ -392,7 +400,7 @@ public actor LinkSupervisor {
             usbSilentDetail = silentUsb.flatMap { $0.detail ?? $0.className }
             // One phone's last status must not be shown (or remembered) for another phone or for the other link.
             if source != trackedSource {
-                tracker = HealthTracker()
+                tracker = HealthTracker(failureThreshold: source == Self.lanSource ? configuration.lanFailureThreshold : 2)
                 trackedSource = source
             }
             tracker.record(outcome)
@@ -421,16 +429,22 @@ public actor LinkSupervisor {
         }
     }
 
+    /// One missed LAN check is not a lost link: while the LAN is the route, its route, link kind and tracker stay until its
+    /// own hysteresis says it is gone. True when `miss`, recorded now, would still leave the LAN serving.
+    private func lanMissIsHeld(_ miss: ProbeOutcome) -> Bool {
+        guard linkKind == .lan, trackedSource == Self.lanSource else { return false }
+        var lanTracker = tracker
+        lanTracker.record(miss)
+        return lanTracker.state.phoneIsServing
+    }
+
     /// Looks for the paired phone on the LAN. Returns what the probe loop records. With `fallbackFor` set, that USB device
-    /// is attached but did not answer: the caller keeps the route and the link kind when the LAN does not answer either.
+    /// is attached but did not answer. The caller decides what a miss does to the route and the link kind.
     private func lanCycle(_ lan: LanState, fallbackFor deviceID: Int? = nil) async -> ProbeOutcome? {
         lan.loadPairing()
         guard let pairing = lan.pairing else {
             lan.noteNotPaired()
-            if deviceID == nil {
-                dialTarget.value = .none
-                linkKind = .none
-            }
+            phoneAtLimit = false
             return .noDevice
         }
         let started = ContinuousClock.now
@@ -450,13 +464,23 @@ public actor LinkSupervisor {
         lan.noteCycle(result)
         let choice = LinkSelector.choose(usb: .absent, lanEnabled: true, paired: true, usableCandidate: result.chosen?.candidate)
         guard choice.kind == .lan, let chosen = result.chosen, case .authenticated(let status) = chosen.outcome else {
-            if deviceID == nil {
-                dialTarget.value = .none
-                linkKind = .none
+            // A phone that answered "too many connections" after the challenge is the paired phone, serving and only full: that
+            // is no missed check, and it brings the route back even when the link had been given up.
+            if let full = result.failures.first(where: { $0.outcome == .atCapacity }) {
+                lan.noteAtCapacity(full.candidate)
+                dialTarget.value = .lan(.lan(
+                    candidate: full.candidate, pairing: pairing, resolver: configuration.lan.resolver,
+                    connectTimeout: configuration.lan.connectTimeout, authDeadline: configuration.lan.authDeadline
+                ))
+                linkKind = .lan
+                phoneAtLimit = true
+                return .phoneFull
             }
+            phoneAtLimit = false
             // A link that worked and is now gone counts as a failure with hysteresis, not as "nothing attached".
             return lan.everActive ? .failed("LAN link lost: \(lan.status().lastError ?? "no candidate answered")") : .noDevice
         }
+        phoneAtLimit = false
         dialTarget.value = .lan(.lan(
             candidate: chosen.candidate, pairing: pairing, resolver: configuration.lan.resolver,
             connectTimeout: configuration.lan.connectTimeout, authDeadline: configuration.lan.authDeadline

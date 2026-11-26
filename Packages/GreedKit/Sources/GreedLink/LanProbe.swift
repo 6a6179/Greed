@@ -18,6 +18,9 @@ public enum LanProbeOutcome: Sendable, Equatable {
     case wrongPhone(expected: String, found: String)
     case apiMismatch(Int)
     case failed(String)
+    /// Authenticated, then answered 503 with no body: a phone that holds the Mac to a connection cap refuses even the status
+    /// request (the phone's own refusal, so it is serving, only full).
+    case atCapacity
 
     public var isUsable: Bool { if case .authenticated = self { true } else { false } }
 
@@ -30,6 +33,7 @@ public enum LanProbeOutcome: Sendable, Equatable {
         case .wrongPhone(let expected, let found): "a different phone answered (expected \(expected), got \(found))"
         case .apiMismatch(let v): "phone speaks API \(v), this Mac speaks \(Wire.apiVersion)"
         case .failed(let why): "failed: \(why)"
+        case .atCapacity: "the phone answered but is at its connection limit"
         }
     }
 }
@@ -103,6 +107,7 @@ public struct LanProber: Sendable {
             // The phone ends a failed challenge with a reset as often as with an orderly close.
             case .dial(.socketUnavailable(let why)) where why.contains("reset by peer"): return .rejected("the phone reset the connection after the challenge was answered (wrong or rotated token)")
             case .silent, .timeout: return .failed("the phone did not answer after authentication")
+            case .http(status: 503, error: nil): return .atCapacity
             default: return .failed(error.description)
             }
         } catch {

@@ -331,10 +331,10 @@ extension ProxyTests {
             #expect(snap.refusedByReason["lanAccessOff"] == 1)
         }
 
-        private func authedHarness(origin: LocalOrigin?, token: AuthToken, deadline: Double = 2) async throws -> Harness {
+        private func authedHarness(origin: LocalOrigin?, token: AuthToken, deadline: Double = 2, limits base: ProxyLimits = .fast) async throws -> Harness {
             var sec = SecurityConfig.simulatorDefault
             sec.lanAccess = .authenticated
-            var limits = ProxyLimits.fast
+            var limits = base
             limits.lanAuthDeadline = deadline
             return try await makeHarness(security: sec, limits: limits, exempt: origin.map { [$0.port] } ?? [], peer: { _ in Self.lanPeer }, token: token, instanceID: "inst-1")
         }
@@ -485,6 +485,209 @@ extension ProxyTests {
             usb.close()
             a.close()
             b.close()
+        }
+
+        // MARK: The paired Mac and the caps
+
+        /// Connects as a LAN peer and answers the challenge, leaving the client at the start of the proxy handshake.
+        private func lanClient(_ h: Harness, token: AuthToken) async throws -> RawClient {
+            let c = try await RawClient.connect(port: h.port)
+            let (challenge, _) = await c.receive(exactly: Wire.Auth.magic.count + Wire.Auth.nonceLength)
+            try await c.send(LANAuth.response(token: token, nonce: Array(challenge.dropFirst(Wire.Auth.magic.count)), instanceID: "inst-1"))
+            return c
+        }
+
+        private func lanTunnel(_ h: Harness, token: AuthToken, port: UInt16) async throws -> RawClient {
+            let c = try await lanClient(h, token: token)
+            try await c.send([5, 1, 0])
+            guard Array(await c.receive(exactly: 2).0) == [5, 0] else { throw TestFailure("LAN greeting refused") }
+            try await c.send(socks5Request(.ipv4([127, 0, 0, 1]), port: port))
+            guard Array(await c.receive(exactly: 10).0.prefix(2)) == [5, 0] else { throw TestFailure("LAN tunnel refused") }
+            return c
+        }
+
+        /// Sends a SOCKS5 CONNECT as an already authenticated LAN peer and returns the reply's first two bytes.
+        private func lanConnectReply(_ h: Harness, token: AuthToken, port: UInt16) async throws -> [UInt8] {
+            let c = try await lanClient(h, token: token)
+            defer { c.close() }
+            try await c.send([5, 1, 0])
+            _ = await c.receive(exactly: 2)
+            try await c.send(socks5Request(.ipv4([127, 0, 0, 1]), port: port))
+            return Array(await c.receive(exactly: 10).0.prefix(2))
+        }
+
+        private func statusSessions(_ response: Data) throws -> [String: Any] {
+            #expect(httpStatus(response) == 200)
+            let json = try JSONSerialization.jsonObject(with: httpBody(response)) as? [String: Any]
+            return try #require(json?["sessions"] as? [String: Any])
+        }
+
+        @Test func anAuthenticatedLanPeerIsNotHeldToTheOpenLanCap() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            let token = AuthToken.generate()
+            let h = try await authedHarness(origin: origin, token: token)
+            defer { Task { await h.stop() } }
+            let past = Wire.Limits.nonLoopbackSessionCap + 8
+
+            var held: [RawClient] = []
+            for _ in 0..<past { held.append(try await lanTunnel(h, token: token, port: origin.port)) }
+            let snap = await h.eventually { $0.sessions.active == past }
+            #expect(snap.sessions.active == past)
+            #expect(snap.refusedByReason.isEmpty)
+            held.forEach { $0.close() }
+        }
+
+        @Test func anAuthenticatedLanPeerIsHeldToTheMainCapAlone() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            let token = AuthToken.generate()
+            var limits = ProxyLimits.fast
+            limits.sessionCap = 5
+            limits.nonLoopbackSessionCap = 2
+            let h = try await authedHarness(origin: origin, token: token, limits: limits)
+            defer { Task { await h.stop() } }
+
+            var held: [RawClient] = []
+            for _ in 0..<5 { held.append(try await lanTunnel(h, token: token, port: origin.port)) }
+            #expect(try await lanConnectReply(h, token: token, port: origin.port) == [5, 1])
+            let snap = await h.snapshot()
+            #expect(snap.sessions.active == 5)
+            #expect(snap.refusedByReason == ["overCapacity": 1])
+            held.forEach { $0.close() }
+        }
+
+        @Test func openLanRefusesTheSixtyFifthSession() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            var sec = SecurityConfig.simulatorDefault
+            sec.lanAccess = .open
+            let h = try await makeHarness(security: sec, exempt: [origin.port], peer: { _ in Self.lanPeer })
+            defer { Task { await h.stop() } }
+            let cap = Wire.Limits.nonLoopbackSessionCap
+
+            var held: [RawClient] = []
+            for _ in 0..<cap { held.append(try await socks5Tunnel(proxy: h.port, .ipv4([127, 0, 0, 1]), port: origin.port)) }
+            let over = try await RawClient.connect(port: h.port)
+            try await over.send([5, 1, 0])
+            _ = await over.receive(exactly: 2)
+            try await over.send(socks5Request(.ipv4([127, 0, 0, 1]), port: origin.port))
+            #expect(Array(await over.receive(exactly: 10).0.prefix(2)) == [5, 1])
+            over.close()
+            let snap = await h.snapshot()
+            #expect(snap.sessions.active == cap)
+            #expect(snap.refusedByReason == ["overCapacity": 1])
+            held.forEach { $0.close() }
+        }
+
+        @Test func unauthenticatedConnectionsCannotUseUpTheMainCap() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            var sec = SecurityConfig.simulatorDefault
+            sec.lanAccess = .authenticated
+            var limits = ProxyLimits.fast
+            limits.sessionCap = 6
+            limits.nonLoopbackSessionCap = 2
+            limits.lanAuthDeadline = 30
+            let lan = PeerSwitch()
+            let h = try await makeHarness(security: sec, limits: limits, exempt: [origin.port], peer: { lan.apply($0) }, token: .generate(), instanceID: "inst-1")
+            defer { Task { await h.stop() } }
+
+            // Five LAN connections that take the challenge and never answer: two are admitted, the rest are held to be refused.
+            lan.value = true
+            var silent: [RawClient] = []
+            for _ in 0..<5 {
+                let c = try await RawClient.connect(port: h.port)
+                _ = await c.receive(exactly: Wire.Auth.magic.count + Wire.Auth.nonceLength)
+                silent.append(c)
+            }
+            var snap = await h.eventually { $0.sessions.active == 2 && $0.refusedByReason["overCapacity"] == 3 }
+            #expect(snap.sessions.active == 2)
+            #expect(snap.refusedByReason == ["overCapacity": 3])
+
+            // Everything else of the main cap is still there for USB.
+            lan.value = false
+            var usb: [RawClient] = []
+            for _ in 0..<4 { usb.append(try await socks5Tunnel(proxy: h.port, .ipv4([127, 0, 0, 1]), port: origin.port)) }
+            snap = await h.snapshot()
+            #expect(snap.sessions.active == 6)
+            silent.forEach { $0.close() }
+            usb.forEach { $0.close() }
+        }
+
+        @Test func aStatusRequestIsAnsweredWhileTheProxyCapIsFull() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            var limits = ProxyLimits.fast
+            limits.sessionCap = 2
+            let h = try await makeHarness(limits: limits, exempt: [origin.port])
+            defer { Task { await h.stop() } }
+
+            var held: [RawClient] = []
+            for _ in 0..<2 { held.append(try await socks5Tunnel(proxy: h.port, .ipv4([127, 0, 0, 1]), port: origin.port)) }
+
+            let sessions = try statusSessions(try await roundTrip(port: h.port, controlRequest("GET", "/greed/v1/status")))
+            #expect(sessions["active"] as? Int == 2)
+            var snap = await h.snapshot()
+            #expect(snap.refusedByReason.isEmpty, "a served control request is not a refusal")
+            #expect(snap.sessions.refused == 0)
+
+            // A proxy request over the cap is still refused, once, and a later status shows exactly that.
+            let over = try await RawClient.connect(port: h.port)
+            try await over.send([5, 1, 0])
+            _ = await over.receive(exactly: 2)
+            try await over.send(socks5Request(.ipv4([127, 0, 0, 1]), port: origin.port))
+            #expect(Array(await over.receive(exactly: 10).0.prefix(2)) == [5, 1])
+            over.close()
+            let again = try statusSessions(try await roundTrip(port: h.port, controlRequest("GET", "/greed/v1/status")))
+            #expect(again["refused"] as? Int == 1)
+            snap = await h.snapshot()
+            #expect(snap.refusedByReason == ["overCapacity": 1])
+            #expect(snap.sessions.active == 2)
+            held.forEach { $0.close() }
+        }
+
+        @Test func aStatusRequestIsAnsweredToAnAuthenticatedLanPeerWhileTheProxyCapIsFull() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            let token = AuthToken.generate()
+            var limits = ProxyLimits.fast
+            limits.sessionCap = 2
+            let h = try await authedHarness(origin: origin, token: token, limits: limits)
+            defer { Task { await h.stop() } }
+
+            var held: [RawClient] = []
+            for _ in 0..<2 { held.append(try await lanTunnel(h, token: token, port: origin.port)) }
+
+            let c = try await lanClient(h, token: token)
+            try await c.send(controlRequest("GET", "/greed/v1/status"))
+            let sessions = try statusSessions(await c.readAll(limit: 4 << 20, timeout: 10).data)
+            c.close()
+            #expect(sessions["active"] as? Int == 2)
+            var snap = await h.snapshot()
+            #expect(snap.refusedByReason.isEmpty)
+
+            #expect(try await lanConnectReply(h, token: token, port: origin.port) == [5, 1])
+            let ping = try await lanClient(h, token: token)
+            try await ping.send(controlRequest("GET", "/greed/v1/ping"))
+            #expect(httpStatus(await ping.readAll(timeout: 10).data) == 200)
+            ping.close()
+            snap = await h.snapshot()
+            #expect(snap.refusedByReason == ["overCapacity": 1])
+            held.forEach { $0.close() }
+        }
+
+        @Test func anOverCapacityConnectionThatFailsTheChallengeIsStillCountedOnce() async throws {
+            var limits = ProxyLimits.fast
+            limits.sessionCap = 0
+            let h = try await authedHarness(origin: nil, token: .generate(), limits: limits)
+            defer { Task { await h.stop() } }
+            let c = try await lanClient(h, token: .generate())   // answers with the wrong token
+            let r = await c.readAll(timeout: 5)
+            #expect(r.end != .timeout)
+            c.close()
+            let snap = await h.eventually { $0.refusedByReason["overCapacity"] != nil }
+            #expect(snap.refusedByReason == ["overCapacity": 1])
         }
     }
 }

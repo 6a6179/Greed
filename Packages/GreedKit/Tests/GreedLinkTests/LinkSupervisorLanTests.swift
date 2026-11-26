@@ -351,11 +351,164 @@ extension LinkTests {
 
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
             await phone.stop()
-            // Two failed probes in a row leave the ready state; the link is gone, not "never there".
+            // Three failed probes in a row leave the ready state on the LAN; the link is gone, not "never there".
             #expect(await reaches(supervisor) { $0.link == .none && $0.state != .ready })
             let snap = await supervisor.current()
             #expect(snap.forwarder.fastReject)
             #expect(snap.lan.lastError != nil)
+        }
+
+        /// The snapshots published after the first `count`.
+        private static func misses(_ seen: Locked<[LinkSnapshot]>, after count: Int) -> [LinkSnapshot] {
+            Array(seen.withLock { $0 }.dropFirst(count))
+        }
+
+        @Test func aLanOnlyLinkSurvivesTwoMissedChecksAndIsLostOnTheThird() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            defer { front.stop() }
+            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            lan.connectTimeout = 1
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
+            let seen = await recordPublished(supervisor)
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+
+            let before = seen.withLock { $0.count }
+            front.set(.drop)
+            #expect(await reaches(supervisor) { $0.link == .none && $0.state != .ready })
+            let after = Self.misses(seen, after: before)
+            let lost = try #require(after.firstIndex { $0.link != .lan })
+            let held = after[..<lost].filter { $0.lan.lastError != nil }
+            #expect(Set(held.compactMap(\.lastProbeAt)).count == 2, "two missed checks are published before the third ends the link")
+            #expect(held.allSatisfy { $0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject })
+            #expect(after[lost].link == .none && after[lost].state != .ready && after[lost].forwarder.fastReject)
+        }
+
+        @Test func oneMissedLanCheckFollowedByAnAnswerNeverPublishesALostLink() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            defer { front.stop() }
+            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            lan.connectTimeout = 1
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
+            let seen = await recordPublished(supervisor)
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+
+            let before = seen.withLock { $0.count }
+            front.set(.drop)
+            #expect(await reaches(supervisor) { $0.lan.lastError != nil })
+            front.set(.forward)
+            #expect(await reaches(supervisor) { $0.lan.lastError == nil && $0.link == .lan })
+            // A few more healthy cycles, so a late bad publish would show.
+            let mark = await supervisor.current().lastProbeAt
+            #expect(await reaches(supervisor) { $0.lastProbeAt != mark })
+            let after = Self.misses(seen, after: before)
+            #expect(!after.isEmpty)
+            #expect(after.allSatisfy { $0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject })
+        }
+
+        @Test func anOldPhoneAtItsConnectionCapIsServingNotMissedAndTheSnapshotSaysSo() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            defer { front.stop() }
+            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            lan.connectTimeout = 1
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
+            let seen = await recordPublished(supervisor)
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit })
+
+            let before = seen.withLock { $0.count }
+            front.set(.oldPhoneAtCapacity)
+            #expect(await reaches(supervisor) { $0.phoneAtConnectionLimit })
+            // Well past the three misses a silent phone would be allowed.
+            let first = await supervisor.current().lastProbeAt
+            var probes = Set<Date>()
+            #expect(await waitUntil(timeout: 20) {
+                if let at = await supervisor.current().lastProbeAt, at != first { probes.insert(at) }
+                return probes.count >= 6
+            })
+            let full = Self.misses(seen, after: before).filter(\.phoneAtConnectionLimit)
+            #expect(!full.isEmpty)
+            #expect(Self.misses(seen, after: before).allSatisfy { $0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject })
+            #expect(full.allSatisfy { $0.lan.lastError == nil })
+
+            front.set(.forward)
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit })
+        }
+
+        @Test func aFullOldPhoneRevivesALinkThatWasAlreadyLost() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            defer { front.stop() }
+            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            lan.connectTimeout = 1
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
+            defer { Task { await supervisor.stop() } }
+            try await supervisor.start()
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+            // Three misses give the link up, which clears the route and the kept status.
+            front.set(.drop)
+            #expect(await reaches(supervisor) { $0.link == .none && $0.state != .ready && $0.forwarder.fastReject })
+            front.set(.oldPhoneAtCapacity)
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.phoneAtConnectionLimit && !$0.forwarder.fastReject })
+            front.set(.forward)
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit && $0.phone != nil })
+        }
+
+        @Test func aFullOldPhoneIsFoundOnAFreshStart() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            defer { front.stop() }
+            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            lan.connectTimeout = 1
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
+            defer { Task { await supervisor.stop() } }
+            front.set(.oldPhoneAtCapacity)
+            try await supervisor.start()
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.phoneAtConnectionLimit && !$0.forwarder.fastReject })
+            front.set(.forward)
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit && $0.phone != nil })
         }
 
         @Test func aRotatedTokenIsPickedUpOverUsbAndTheStaleOneNeverWorksOnTheLan() async throws {

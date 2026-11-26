@@ -38,6 +38,8 @@ public enum PhoneState: String, Sendable, Codable, CaseIterable {
 /// One probe's raw result, before hysteresis.
 public enum ProbeOutcome: Sendable, Equatable {
     case status(StatusResponse)
+    /// The paired phone answered the LAN check after authentication with "too many connections": present and serving, only full.
+    case phoneFull
     case apiMismatch(version: Int)
     case noDevice
     case lockedOrUntrusted(String)
@@ -49,7 +51,7 @@ public enum ProbeOutcome: Sendable, Equatable {
     /// The soak log's class names.
     public var className: String {
         switch self {
-        case .status, .apiMismatch: "ok"
+        case .status, .phoneFull, .apiMismatch: "ok"
         case .noDevice: "noDevice"
         case .lockedOrUntrusted: "muxError"
         case .refused, .closedWithoutResponse: "refused"
@@ -60,7 +62,7 @@ public enum ProbeOutcome: Sendable, Equatable {
 
     public var isSuccess: Bool {
         switch self {
-        case .status, .apiMismatch: true
+        case .status, .phoneFull, .apiMismatch: true
         default: false
         }
     }
@@ -73,6 +75,7 @@ public enum ProbeOutcome: Sendable, Equatable {
             if s.cellular.status == .unsatisfied, s.egressPolicy != .systemDefault { return .noCellular }
             if s.hotspotActive { return .hotspotActive }
             return .ready
+        case .phoneFull: return .ready
         case .apiMismatch: return .apiMismatch
         case .noDevice: return .noDevice
         case .lockedOrUntrusted: return .lockedOrUntrusted
@@ -113,6 +116,10 @@ public struct HealthTracker: Sendable, Equatable {
             consecutiveFailures = 0
             status = s
             adopt(outcome)
+        case .phoneFull:
+            // Proof the phone is there, with nothing new to show: the last status, if one is kept, stays.
+            consecutiveFailures = 0
+            if let status { adopt(.status(status)) } else { adopt(outcome) }
         case .apiMismatch:
             consecutiveFailures = 0
             status = nil

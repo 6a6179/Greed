@@ -174,3 +174,113 @@ func rawConnect(host: String, port: UInt16) async throws -> NWConnection {
 
 /// A SOCKS5-free sanity request: `GET /greed/v1/status` as the phone expects it.
 let statusRequest = Array("GET /greed/v1/status HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Greed: 1\r\nConnection: close\r\n\r\n".utf8)
+
+/// A loopback listener standing in front of a LAN phone, so a test can make the phone flap without stopping it.
+final class LanFront: Sendable {
+    enum Mode: Sendable {
+        /// Pass every connection through to the real phone.
+        case forward
+        /// Close every connection at once: nothing answers.
+        case drop
+        /// The previous app build at its connection cap: the challenge is sent and answered, then the status request gets a
+        /// bare 503.
+        case oldPhoneAtCapacity
+    }
+
+    let port: UInt16
+    private let listener: NWListener
+    private let mode = Locked<Mode>(.forward)
+    private let held = Locked<[NWConnection]>([])
+
+    init(upstreamPort: UInt16, token: AuthToken, instanceID: String) async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        let listener = try NWListener(using: parameters)
+        let queue = DispatchQueue(label: "app.greed.lan-front")
+        let mode = mode
+        let held = held
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            held.withLock { $0.append(connection) }
+            switch mode.withLock({ $0 }) {
+            case .drop: connection.cancel()
+            case .forward:
+                let upstream = NWConnection(host: "::1", port: NWEndpoint.Port(rawValue: upstreamPort)!, using: .tcp)
+                upstream.start(queue: queue)
+                held.withLock { $0.append(upstream) }
+                Self.pump(connection, to: upstream)
+                Self.pump(upstream, to: connection)
+            case .oldPhoneAtCapacity:
+                Self.refuse(connection, token: token, instanceID: instanceID)
+            }
+        }
+        port = try await withCheckedThrowingContinuation { continuation in
+            let once = OneShot(continuation)
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready: once.resume(returning: listener.port?.rawValue ?? 0)
+                case .failed(let e): once.resume(throwing: e)
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+        self.listener = listener
+    }
+
+    func set(_ new: Mode) { mode.withLock { $0 = new } }
+
+    func stop() {
+        listener.cancel()
+        held.withLock { for c in $0 { c.cancel() } }
+    }
+
+    private static func pump(_ from: NWConnection, to: NWConnection) {
+        from.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
+            if let data, !data.isEmpty { to.send(content: data, completion: .contentProcessed { _ in }) }
+            if isComplete || error != nil {
+                to.cancel()
+            } else {
+                pump(from, to: to)
+            }
+        }
+    }
+
+    /// Checks the answer to the challenge the way the phone does, then replies 503 to whatever follows.
+    private static func refuse(_ connection: NWConnection, token: AuthToken, instanceID: String) {
+        // The nonce is the phone's own, so the server value that sent the challenge is the one that must verify the answer.
+        let server = Locked(LANAuthServer(token: token, instanceID: instanceID))
+        let challenge = server.withLock { Data($0.challengeBytes) }
+        connection.send(content: challenge, completion: .contentProcessed { _ in })
+        func reply() {
+            connection.send(content: Data(Replies.http(status: 503)), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+        }
+        func read(authenticated: Bool) {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
+                if let data, !data.isEmpty {
+                    if authenticated {
+                        reply()
+                        return
+                    }
+                    switch server.withLock({ $0.receive(data) }) {
+                    case .needMore: break
+                    case .failed:
+                        connection.cancel()
+                        return
+                    case .authenticated(let residual):
+                        if !residual.isEmpty {
+                            reply()
+                            return
+                        }
+                        if !isComplete, error == nil {
+                            read(authenticated: true)
+                            return
+                        }
+                    }
+                }
+                if isComplete || error != nil { connection.cancel() } else { read(authenticated: authenticated) }
+            }
+        }
+        read(authenticated: false)
+    }
+}
