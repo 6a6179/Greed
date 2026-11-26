@@ -62,11 +62,15 @@ import Testing
 
     /// The real round trip, minus the password: the same builder, `elevated: false`, running a program that prints its
     /// own argv as JSON. If any word were re-split, expanded or unescaped the list would differ.
+    ///
+    /// The program is the system perl. `/usr/bin/python3` is a stand-in that asks Xcode for the real one, and on a
+    /// machine with two Xcodes and `DEVELOPER_DIR` set it failed before it printed anything.
     @Test func hostileArgumentsReachTheProgramIntact() async throws {
-        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/perl") else { return }
         let words = Self.hostile.filter { !$0.isEmpty }
-        let args = ["-I", "-c", "import sys,json;sys.stdout.write(json.dumps(sys.argv[1:]))"] + words
-        let script = try AdminCommand.script(executable: "/usr/bin/python3", arguments: args, prompt: "unused", elevated: false)
+        let program = #"print JSON::PP->new->ascii->encode([map { decode("UTF-8", $_) } @ARGV])"#
+        let args = ["-MJSON::PP", "-MEncode", "-e", program, "--"] + words
+        let script = try AdminCommand.script(executable: "/usr/bin/perl", arguments: args, prompt: "unused", elevated: false)
         let result = try await Self.run("/usr/bin/osascript", ["-e", script])
         #expect(result.status == 0, "osascript said: \(result.stderr)")
         let decoded = try JSONDecoder().decode([String].self, from: Data(result.stdout.trimmingCharacters(in: .newlines).utf8))
