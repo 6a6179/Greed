@@ -250,8 +250,20 @@ public final class HelperService: @unchecked Sendable {
         }
         touch()
         let reply = dispatch(envelope, session: current)
+        logFailure(envelope.request.verb, reply.response)
         if session?.id == id { touch() }
         return reply
+    }
+
+    /// One line per failed request, so a refused start leaves its code in the log. Ping and status stay quiet. The
+    /// message is not logged: it can name network services, which users name after themselves or their phone.
+    private func logFailure(_ verb: HelperVerb, _ response: HelperResponse) {
+        guard let error = response.error, verb != .ping, verb != .status else { return }
+        log(Self.failureLine(verb: verb, code: error.code))
+    }
+
+    static func failureLine(verb: HelperVerb, code: HelperErrorCode) -> String {
+        "request \(verb.rawValue) failed: \(code.rawValue)"
     }
 
     private func dispatch(_ envelope: HelperEnvelope, session current: Session) -> ServiceReply {
@@ -391,7 +403,7 @@ public final class HelperService: @unchecked Sendable {
         let wasActive = mode != .off
 
         if scope != .proxy, tunnel.isUp {
-            tunnel.down()
+            tunnel.down(cause: reason.rawValue)
             report.tunnelTornDown = true
         }
         if scope != .tunnel {

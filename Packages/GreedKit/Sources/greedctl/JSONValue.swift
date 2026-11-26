@@ -58,15 +58,4 @@ enum JSONValue: Codable, Sendable, Equatable {
         case .array, .object: ""
         }
     }
-
-    /// Download speeds the phone's selftest reports, in Mbit/s, found by key name (`...Mbps` or `...BytesPerSecond`).
-    func reportedMbps() -> [(path: String, mbps: Double)] {
-        leaves().compactMap { leaf in
-            guard let n = leaf.value.numberValue else { return nil }
-            let key = leaf.path.lowercased()
-            if key.contains("mbps") || key.contains("mbit") { return (leaf.path, n) }
-            if key.contains("bytespersecond") { return (leaf.path, n * 8 / 1_000_000) }
-            return nil
-        }
-    }
 }

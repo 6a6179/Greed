@@ -11,7 +11,7 @@ public enum PhoneState: String, Sendable, Codable, CaseIterable {
     case lockedOrUntrusted
     /// The device is there and nothing listens on the proxy port.
     case appNotListening
-    /// The connection was accepted and nobody answered: the app is suspended.
+    /// Nothing answered on the link: the app is suspended or the phone is locked. Also what any other probe error shows.
     case phoneSuspended
     case noCellular
     case hotspotActive

@@ -4,7 +4,7 @@ import GreedMacNet
 
 /// Reads the real Mac with no privileges: the dynamic store and `netstat`, `ifconfig`, `scutil` in their read-only form.
 nonisolated enum MacProbe {
-    static func read(includeConflicts: Bool) -> MacFacts {
+    static func read(includeConflicts: Bool, ourInterface: String?) -> MacFacts {
         guard let store = try? SCDynamicStoreBackend(name: "app.greed.mac.probe") else { return .unknown }
         let primary = (try? store.value(forKey: DynamicStoreKeys.globalIPv4))?.dictValue?["PrimaryService"]?.stringValue != nil
 
@@ -19,7 +19,7 @@ nonisolated enum MacProbe {
 
         var conflicts: [ConflictReport] = []
         if includeConflicts {
-            conflicts = ConflictDetector(commands: ProcessCommandRunner(scope: .readOnly), store: store).detect(ourInterface: nil)
+            conflicts = ConflictDetector(commands: ProcessCommandRunner(scope: .readOnly), store: store).detect(ourInterface: ourInterface)
         }
         return MacFacts(hasPrimaryService: primary, conflicts: conflicts, staleProxies: StaleProxyDetector.find(in: services))
     }

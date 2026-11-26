@@ -76,11 +76,13 @@ public struct PhoneClient: Sendable {
     public func export() async throws -> [UInt8] { try await send(.get, .export).body }
 
     /// The selftest body has no shared type, so it is returned as raw JSON bytes. It can take a while on the phone.
-    public func selftest(timeout: Double = 120) async throws -> [UInt8] {
+    /// With no `speed`, the request is exactly what older Macs send. A phone app that predates the speed query ignores
+    /// it and answers without a `speed` field.
+    public func selftest(speed: SelftestRequest? = nil, timeout: Double = 120) async throws -> [UInt8] {
         var patient = self
         patient.deadline = timeout
         patient.silenceDeadline = timeout
-        return try await patient.send(.post, .selftest, body: []).body
+        return try await patient.send(.post, .selftest, query: speed?.queryString, body: []).body
     }
 
     public func get<T: Decodable>(_ route: ControlRoute, query: String? = nil) async throws -> T {

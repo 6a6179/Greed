@@ -198,7 +198,8 @@ extension ProxyEngine {
             case .needMore:
                 return true
             case .failed:
-                count(.lanAuthFailed)
+                // An over-capacity connection was counted once on arrival.
+                if !s.isRefusing { count(.lanAuthFailed) }
                 closeSession(s.id, force: true)
                 return false
             case .authenticated(let residual):
@@ -225,7 +226,7 @@ extension ProxyEngine {
             controlRequested(s, request)
             return false
         case .reject(let rejection):
-            count(.handshakeRejected)
+            if !s.isRefusing { count(.handshakeRejected) }
             log?.debug("session", "handshake rejected", fields: ["reason": "\(rejection.reason)"])
             respond(s, rejection.response)
             return false
@@ -284,7 +285,7 @@ extension ProxyEngine {
     func expire(_ s: Session) {
         switch s.phase {
         case .starting, .handshake, .lanAuth:
-            count(s.phase == .lanAuth ? .lanAuthTimeout : .handshakeTimeout)
+            if !s.isRefusing { count(s.phase == .lanAuth ? .lanAuthTimeout : .handshakeTimeout) }
             closeSession(s.id, force: true)
         case .preparing, .dialing:
             s.dial?.cancel()
@@ -312,8 +313,8 @@ extension ProxyEngine {
             respond(s, request.clientPrefix + Replies.failure(for: request.proxyProtocol, .overCapacity))
             return
         }
-        if !guardVerdict(port: request.target.port, { $0.evaluate(request.target) }).isAllowed {
-            count(.targetGuard)
+        if case .deny(let why) = guardVerdict(port: request.target.port, { $0.evaluate(request.target) }) {
+            countGuard(why)
             respond(s, request.clientPrefix + Replies.failure(for: request.proxyProtocol, .policyDenied))
             return
         }
@@ -444,12 +445,12 @@ extension ProxyEngine {
             let viaCellular = info.interfaceType == "cellular" || (info.interfaceName != nil && info.interfaceName == cellular.status.interfaceName)
             let remoteVerdict: TargetGuard.Verdict = guardVerdict(port: request.target.port, session: s, viaCellular: viaCellular) { guardian in
                 guard guardian.enabled else { return .allow }
-                guard let remote = info.remoteAddress else { return .deny(.localName) }
+                guard let remote = info.remoteAddress else { return .deny(.noRemoteAddress) }
                 return guardian.evaluate(address: remote)
             }
-            if !remoteVerdict.isAllowed {
+            if case .deny(let why) = remoteVerdict {
                 upstream.cancel()
-                count(.targetGuard)
+                countGuard(why)
                 respond(s, request.clientPrefix + Replies.failure(for: request.proxyProtocol, .policyDenied))
                 return
             }

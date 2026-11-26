@@ -229,6 +229,72 @@ extension ProxyTests {
             #expect(httpStatus(Data(reply)) == 200)
             #expect(try GreedJSON.decode(PingResponse.self, from: httpBody(Data(reply))).seq == 7)
         }
+
+        private func routed(_ provider: any ControlProvider, _ request: String, sessions: SessionCounts = SessionCounts(active: 0, total: 0, refused: 0)) throws -> Data {
+            let router = ControlRouter(provider: provider)
+            let snap = EngineSnapshot(
+                listener: ListenerStatus(state: .ready, bindStrategy: .loopbackOnly, restarts: 0, port: 1),
+                sessions: sessions, refusedByReason: [:], dialFailures: [:],
+                egressInterfaces: [:], bytesUp: 0, bytesDown: 0, upBytesPerSecond: 0, downBytesPerSecond: 0,
+                cellular: .unknown, lab: .simulatorDefault, security: .simulatorDefault, uptimeSeconds: 1,
+                suspensionCount: 0, deviceSleepCount: 0, lastSuspensionGapSeconds: nil, openLanSecondsRemaining: nil,
+                learnedNAT64Prefixes: []
+            )
+            let ctx = ControlContext(snapshot: snap, instanceID: "i", token: nil, pingSequence: 1, uptimeNanos: 1)
+            guard case .complete(let head) = HTTPHeadParser.parse(Array(request.utf8)) else {
+                Issue.record("head did not parse")
+                return Data()
+            }
+            let box = ReplyBox()
+            router.handle(ControlRequest(head: head, body: []), peer: .loopback, context: ctx, applyLab: { _ in }, reply: { box.set($0) })
+            return Data(try #require(box.value))
+        }
+
+        @Test func statusReportsTheRefusalBreakdown() throws {
+            let sessions = SessionCounts(
+                active: 1, total: 20, refused: 5,
+                refusedByReason: ["handshakeTimeout": 3, "targetGuard": 2], guardRefusedByClass: ["benchmarking": 2]
+            )
+            let data = try routed(StandaloneControlProvider(), controlRequest("GET", "/greed/v1/status"), sessions: sessions)
+            #expect(httpStatus(data) == 200)
+            let status = try GreedJSON.decode(StatusResponse.self, from: httpBody(data))
+            #expect(status.sessions == sessions)
+            let json = try JSONSerialization.jsonObject(with: httpBody(data)) as! [String: Any]
+            let wire = json["sessions"] as! [String: Any]
+            #expect((wire["refusedByReason"] as? [String: Int]) == ["handshakeTimeout": 3, "targetGuard": 2])
+        }
+
+        @Test func selftestPassesTheQueryOptionsToTheProvider() throws {
+            let provider = RecordingSelftestProvider()
+            let asked = try routed(provider, controlRequest("POST", "/greed/v1/selftest?speed=1&speedBytes=5000000&speedSeconds=8"))
+            #expect(httpStatus(asked) == 200)
+            let bare = try routed(provider, controlRequest("POST", "/greed/v1/selftest"))
+            #expect(httpStatus(bare) == 200)
+            #expect(provider.requests == [SelftestRequest(speed: true, speedBytes: 5_000_000, speedSeconds: 8), SelftestRequest()])
+        }
+
+        @Test func aProviderThatIgnoresTheOptionsStillGetsTheOldCall() throws {
+            // StandaloneControlProvider only implements the old method; the default forwards to it.
+            let data = try routed(StandaloneControlProvider(), controlRequest("POST", "/greed/v1/selftest?speed=1"))
+            #expect(httpStatus(data) == 501)
+        }
+    }
+}
+
+private final class RecordingSelftestProvider: ControlProvider {
+    private let seen = Mutex<[SelftestRequest]>([])
+    var requests: [SelftestRequest] { seen.withLock { $0 } }
+    var labMode: Bool { false }
+    func phoneStatus() -> PhoneStatusFields { PhoneStatusFields() }
+    func labConfigApplied(_ lab: LabConfig) {}
+    func recordMark(_ label: String) {}
+    func logEntries(since: UInt64, limit: Int) -> LogResponse { LogResponse(entries: [], lastSequence: since) }
+    func exportLog() -> [UInt8] { [] }
+    func survey() -> SurveyResponse { SurveyResponse(interfaces: [], hotspotActive: false) }
+    func runSelftest(reply: @escaping @Sendable (ControlResponse) -> Void) { runSelftest(request: SelftestRequest(), reply: reply) }
+    func runSelftest(request: SelftestRequest, reply: @escaping @Sendable (ControlResponse) -> Void) {
+        seen.withLock { $0.append(request) }
+        reply(ControlResponse(body: Array("{}".utf8)))
     }
 }
 

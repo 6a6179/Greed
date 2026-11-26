@@ -56,6 +56,13 @@ enum BasicCommands {
         return parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))"
     }
 
+    /// The line after `sessions`: why connections were refused. Empty when none were.
+    static func refusalLine(_ counts: SessionCounts) -> String {
+        guard counts.refused > 0 else { return "" }
+        guard RefusalSummary.isReported(counts) else { return "refused by   unknown (\(RefusalSummary.notReportedNote))" }
+        return "refused by   " + RefusalSummary.lines(counts).map(\.rendered).joined(separator: "  ")
+    }
+
     static func summary(_ s: StatusResponse) -> String {
         var lines = [
             "app          \(s.appVersion) (\(s.gitSHA))  api \(s.apiVersion)\(s.apiVersion == Wire.apiVersion ? "" : "  MISMATCH, this Mac speaks \(Wire.apiVersion)")",
@@ -63,6 +70,7 @@ enum BasicCommands {
             "app state    \(s.appState.rawValue)   uptime \(Int(s.uptimeSeconds)) s   lab mode \(s.labMode ? "on" : "off")",
             "listener     \(s.listener.state.rawValue)  bind \(s.listener.bindStrategy.rawValue)  restarts \(s.listener.restarts)\(s.listener.port.map { "  port \($0)" } ?? "")",
             "sessions     active \(s.sessions.active)  total \(s.sessions.total)  refused \(s.sessions.refused)",
+            refusalLine(s.sessions),
             "bytes        up \(formatBytes(s.bytesUp))  down \(formatBytes(s.bytesDown))",
             "egress       \(s.egressPolicy.rawValue)",
             "cellular     \(s.cellular.status.rawValue)\(s.cellular.interfaceName.map { " on \($0)" } ?? "")  v4 \(s.cellular.supportsIPv4)  v6 \(s.cellular.supportsIPv6)\(s.cellular.unsatisfiedReason.map { "  reason \($0)" } ?? "")",
@@ -71,8 +79,22 @@ enum BasicCommands {
             "keepalive    hold \(s.keepalive.foregroundHold.phase.rawValue)  audio \(s.keepalive.silentAudio.phase.rawValue)  location \(s.keepalive.location.phase.rawValue)",
             "signing      \(s.signingExpiry ?? "no embedded profile")\(signingParts(s))   background modes \(s.backgroundModes.isEmpty ? "none" : s.backgroundModes.joined(separator: ","))",
         ]
+        lines.removeAll { $0.isEmpty }
         if s.hotspotActive { lines.append("WARNING: Personal Hotspot is on; see device test T8 before trusting these numbers") }
         return lines.joined(separator: "\n")
+    }
+
+    /// The phone-direct speed test as the command line asks for it. Nil when `defaultOn` is false.
+    static func speedRequest(_ ctx: Context, defaultOn: Bool) throws -> SelftestRequest? {
+        guard defaultOn else { return nil }
+        let seconds = try ctx.args.double("phone-seconds") ?? Double(SelftestRequest.defaultSpeedSeconds)
+        guard seconds.isFinite else { throw Arguments.UsageError(description: "--phone-seconds must be a finite number, got \(seconds)") }
+        let range = SelftestRequest.speedSecondsRange
+        return SelftestRequest(
+            speed: true,
+            speedBytes: try ctx.args.int("phone-bytes") ?? SelftestRequest.defaultSpeedBytes,
+            speedSeconds: Int(min(max(seconds, Double(range.lowerBound)), Double(range.upperBound)))
+        )
     }
 
     /// `get <route> [--query q]`, `selftest`, `mark <label>`, `config`: thin wrappers that print what the phone says.
@@ -81,7 +103,8 @@ enum BasicCommands {
         do {
             switch name {
             case "selftest":
-                let body = try await client.selftest()
+                // The speed test downloads over cellular, so it only runs when asked for.
+                let body = try await client.selftest(speed: try speedRequest(ctx, defaultOn: ctx.args.flag("speed")))
                 print(String(decoding: body, as: UTF8.self))
             case "mark":
                 guard let label = ctx.args.positionals.dropFirst().first else { throw CommandFailure("usage: greedctl mark <label>", code: 2) }

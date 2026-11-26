@@ -142,7 +142,8 @@ extension MacNetTests {
             #expect(NetParsers.parseNetstat(result.stdout).isEmpty == false)
             let proxy = try runner.run("/usr/sbin/scutil", ["--proxy"])
             #expect(proxy.status == 0)
-            #expect(proxy.stdout.contains("ExcludeSimpleHostnames"))
+            // The dictionary is empty while a tunnel owns the primary service, so no particular key can be expected.
+            #expect(proxy.stdout.contains("<dictionary>"))
         }
     }
 

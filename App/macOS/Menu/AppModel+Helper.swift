@@ -10,7 +10,8 @@ extension AppModel {
     func refreshFacts() async {
         let includeConflicts: Bool
         if case .development = endpoint { includeConflicts = false } else { includeConflicts = true }
-        let facts = await Task.detached(priority: .utility) { MacProbe.read(includeConflicts: includeConflicts) }.value
+        let ours = helperState?.tunnelInterface
+        let facts = await Task.detached(priority: .utility) { MacProbe.read(includeConflicts: includeConflicts, ourInterface: ours) }.value
         if facts != macFacts { macFacts = facts }
         dumpIfChanged()
     }

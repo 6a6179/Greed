@@ -77,6 +77,14 @@ public protocol ControlProvider: Sendable {
     func survey() -> SurveyResponse
     /// `reply` may be called from any queue, once.
     func runSelftest(reply: @escaping @Sendable (ControlResponse) -> Void)
+    /// The same with what the request asked for. A provider that does not look at it can leave the default.
+    func runSelftest(request: SelftestRequest, reply: @escaping @Sendable (ControlResponse) -> Void)
+}
+
+extension ControlProvider {
+    public func runSelftest(request: SelftestRequest, reply: @escaping @Sendable (ControlResponse) -> Void) {
+        runSelftest(reply: reply)
+    }
 }
 
 /// A provider for tests, `greedctl` and a bare engine: Lab mode is a flag, logging goes to an optional `LogStore`,

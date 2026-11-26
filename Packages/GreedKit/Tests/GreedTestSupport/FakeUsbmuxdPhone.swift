@@ -14,6 +14,7 @@ public final class FakePhoneProvider: ControlProvider {
 
     private let fields = Mutex(Fields())
     private let marks = Mutex<[String]>([])
+    private let selftests = Mutex<[SelftestRequest]>([])
 
     public init(labMode: Bool = true, hotspotActive: Bool = false) {
         fields.withLock {
@@ -24,6 +25,8 @@ public final class FakePhoneProvider: ControlProvider {
 
     public var labMode: Bool { fields.withLock { $0.labMode } }
     public var recordedMarks: [String] { marks.withLock { $0 } }
+    /// What each self-test request asked for, oldest first.
+    public var recordedSelftestRequests: [SelftestRequest] { selftests.withLock { $0 } }
     public func setHotspotActive(_ on: Bool) { fields.withLock { $0.status.hotspotActive = on } }
     public func setLabMode(_ on: Bool) { fields.withLock { $0.labMode = on } }
     public func setSelftestBody(_ body: [UInt8]) { fields.withLock { $0.selftest = body } }
@@ -37,6 +40,11 @@ public final class FakePhoneProvider: ControlProvider {
 
     public func runSelftest(reply: @escaping @Sendable (ControlResponse) -> Void) {
         reply(ControlResponse(body: fields.withLock { $0.selftest }))
+    }
+
+    public func runSelftest(request: SelftestRequest, reply: @escaping @Sendable (ControlResponse) -> Void) {
+        selftests.withLock { $0.append(request) }
+        runSelftest(reply: reply)
     }
 }
 

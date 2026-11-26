@@ -67,7 +67,9 @@ extension AppModel {
         if let consequence = p.consequence { out["consequence"] = consequence }
         if let switchingTo { out["switchingTo"] = switchingTo.rawValue }
         if let startError { out["startError"] = startError }
-        out["notices"] = notices.map(\.id)
+        out["noticeIDs"] = notices.map(\.id)
+        out["notices"] = notices.map { ["id": $0.id, "severity": $0.severity.rawValue, "title": $0.title, "body": $0.body] }
+        if !recentFailures.isEmpty { out["failures"] = recentFailures }
         out["modes"] = Dictionary(uniqueKeysWithValues: Mode.allCases.map { target -> (String, String) in
             (target.rawValue, availability(of: target).reason.map { "unavailable: \($0)" } ?? "available")
         })

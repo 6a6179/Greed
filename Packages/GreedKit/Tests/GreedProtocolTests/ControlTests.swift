@@ -127,6 +127,40 @@ struct ControlRouteTests {
     }
 }
 
+@Suite("Selftest request")
+struct SelftestRequestTests {
+    private func parse(_ target: String) -> SelftestRequest {
+        SelftestRequest(query: ControlRequest(head: head(target), body: []).query)
+    }
+
+    @Test func aBareRequestMeansNoSpeedTest() {
+        #expect(parse("POST /greed/v1/selftest HTTP/1.1") == SelftestRequest())
+        #expect(!parse("POST /greed/v1/selftest HTTP/1.1").speed)
+        #expect(!parse("POST /greed/v1/selftest?speedBytes=5000000 HTTP/1.1").speed, "sizes alone do not turn it on")
+        #expect(!parse("POST /greed/v1/selftest?speed=0 HTTP/1.1").speed)
+        #expect(SelftestRequest().queryString == nil, "a request without speed adds nothing to the target")
+    }
+
+    @Test func speedItemsAreParsedAndClamped() {
+        let r = parse("POST /greed/v1/selftest?speed=1&speedBytes=5000000&speedSeconds=8 HTTP/1.1")
+        #expect(r == SelftestRequest(speed: true, speedBytes: 5_000_000, speedSeconds: 8))
+        #expect(parse("POST /greed/v1/selftest?speed=1 HTTP/1.1") == SelftestRequest(speed: true))
+        let big = parse("POST /greed/v1/selftest?speed=1&speedBytes=999999999&speedSeconds=999 HTTP/1.1")
+        #expect(big.speedBytes == 50_000_000 && big.speedSeconds == 20)
+        let small = parse("POST /greed/v1/selftest?speed=1&speedBytes=1&speedSeconds=0 HTTP/1.1")
+        #expect(small.speedBytes == 1_000_000 && small.speedSeconds == 3)
+        let junk = parse("POST /greed/v1/selftest?speed=1&speedBytes=lots&speedSeconds=%zz HTTP/1.1")
+        #expect(junk == SelftestRequest(speed: true), "unreadable numbers fall back to the defaults")
+    }
+
+    @Test func theQueryStringRoundTrips() throws {
+        let r = SelftestRequest(speed: true, speedBytes: 7_000_000, speedSeconds: 9)
+        let query = try #require(r.queryString)
+        #expect(query == "speed=1&speedBytes=7000000&speedSeconds=9")
+        #expect(parse("POST /greed/v1/selftest?\(query) HTTP/1.1") == r)
+    }
+}
+
 @Suite("Control DTOs")
 struct ControlModelTests {
     static let status = StatusResponse(
@@ -175,6 +209,41 @@ struct ControlModelTests {
         #expect(decoded == s)
         let withoutNulls = try GreedJSON.decode(StatusResponse.self, from: GreedJSON.encode(Self.status))
         #expect(withoutNulls == Self.status)
+    }
+
+    @Test func statusFromAPhoneWithoutARefusalBreakdownStillDecodes() throws {
+        var json = try JSONSerialization.jsonObject(with: Data(GreedJSON.encode(Self.status))) as! [String: Any]
+        json["sessions"] = ["active": 3, "total": 40, "refused": 7]
+        let decoded = try GreedJSON.decode(StatusResponse.self, from: Array(JSONSerialization.data(withJSONObject: json)))
+        #expect(decoded.sessions.refused == 7)
+        #expect(decoded.sessions.refusedByReason == nil && decoded.sessions.guardRefusedByClass == nil)
+    }
+
+    /// What a Mac built before the breakdown decodes `sessions` into.
+    private struct OldSessionCounts: Decodable, Equatable {
+        var active: Int
+        var total: UInt64
+        var refused: UInt64
+    }
+
+    @Test func statusWithABreakdownKeepsTheOldSessionKeysAndRoundTrips() throws {
+        var s = Self.status
+        s.sessions = SessionCounts(
+            active: 3, total: 40, refused: 9,
+            refusedByReason: ["handshakeTimeout": 6, "targetGuard": 3], guardRefusedByClass: ["benchmarking": 2, "localName": 1]
+        )
+        let body = try GreedJSON.encode(s)
+        #expect(try GreedJSON.decode(StatusResponse.self, from: body) == s)
+
+        let json = try JSONSerialization.jsonObject(with: Data(body)) as! [String: Any]
+        let sessions = json["sessions"] as! [String: Any]
+        let old = try JSONDecoder().decode(OldSessionCounts.self, from: JSONSerialization.data(withJSONObject: sessions))
+        #expect(old == OldSessionCounts(active: 3, total: 40, refused: 9))
+
+        // Nothing refused: the new keys are not sent at all.
+        let quiet = try JSONSerialization.jsonObject(with: Data(GreedJSON.encode(Self.status))) as! [String: Any]
+        let quietSessions = quiet["sessions"] as! [String: Any]
+        #expect(quietSessions["refusedByReason"] == nil && quietSessions["guardRefusedByClass"] == nil)
     }
 
     @Test func theTwoSeparateSigningDatesAreOptionalAndUnknownKeysAreIgnored() throws {

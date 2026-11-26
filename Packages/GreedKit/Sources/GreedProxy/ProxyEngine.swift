@@ -60,6 +60,8 @@ public actor ProxyEngine {
     var nextSessionID = 0
     var sessionsTotal: UInt64 = 0
     var refused: [RefusalReason: UInt64] = [:]
+    /// The `targetGuard` share of `refused`, by `TargetGuard.Reason.key`.
+    var guardRefused: [String: UInt64] = [:]
     var dialFailures: [ConnectFailure: UInt64] = [:]
     var egressInterfaces: [String: UInt64] = [:]
     var finishedUp: UInt64 = 0
@@ -207,11 +209,16 @@ public actor ProxyEngine {
         let seconds = Double(now) / 1e9
         let continuousNow = Self.continuousNow()
         let refusedTotal = refused.values.reduce(0, +)
+        let refusedByReason = Dictionary(uniqueKeysWithValues: refused.map { ($0.key.rawValue, $0.value) })
         let cfg = config
         return EngineSnapshot(
             listener: listenerStatus,
-            sessions: SessionCounts(active: sessions.values.filter { !$0.isRefusing }.count, total: sessionsTotal, refused: refusedTotal),
-            refusedByReason: Dictionary(uniqueKeysWithValues: refused.map { ($0.key.rawValue, $0.value) }),
+            sessions: SessionCounts(
+                active: sessions.values.filter { !$0.isRefusing }.count, total: sessionsTotal, refused: refusedTotal,
+                refusedByReason: refusedByReason.isEmpty ? nil : refusedByReason,
+                guardRefusedByClass: guardRefused.isEmpty ? nil : guardRefused
+            ),
+            refusedByReason: refusedByReason,
             dialFailures: Dictionary(uniqueKeysWithValues: dialFailures.map { ("\($0.key)", $0.value) }),
             egressInterfaces: egressInterfaces,
             bytesUp: up, bytesDown: down,
@@ -278,6 +285,11 @@ public actor ProxyEngine {
 
     func count(_ reason: RefusalReason) {
         refused[reason, default: 0] += 1
+    }
+
+    func countGuard(_ why: TargetGuard.Reason) {
+        count(.targetGuard)
+        guardRefused[why.key, default: 0] += 1
     }
 
     func cellularChanged(_ snapshot: CellularPathSnapshot) {

@@ -113,6 +113,7 @@ enum Probes {
         var windowSeconds: Double
         var warmupSeconds: Double
         var phoneSelftest: JSONValue?
+        var phoneDirectBytes: Int?
     }
 
     static func speed(_ ctx: Context) async throws -> Int32 {
@@ -128,17 +129,31 @@ enum Probes {
         var direct: Double? = try ctx.args.double("phone-mbps")
         var source: String? = direct == nil ? nil : "--phone-mbps"
         var selftest: JSONValue?
+        var directDetail: String?
+        var directMissing = "no --phone-mbps given and --skip-selftest was set"
+        var phoneBytes: Int?
         if direct == nil, !ctx.args.flag("skip-selftest") {
-            ctx.out.line("phone-direct leg: running POST /selftest on the phone (this downloads on the phone itself)...")
+            let request = try BasicCommands.speedRequest(ctx, defaultOn: true)!
+            ctx.out.line("phone-direct leg: asking the phone to download up to \(formatBytes(UInt64(request.speedBytes))) (at most \(request.speedSeconds) s) over cellular; this counts against your data plan. Run it with the Mac idle, or the live traffic lowers the number.")
             do {
-                let body = try await ctx.phoneClient(deadline: 130).selftest()
+                let body = try await ctx.phoneClient(deadline: 130).selftest(speed: request)
                 selftest = JSONValue.parse(body)
-                if let best = selftest?.reportedMbps().max(by: { $0.mbps < $1.mbps }) {
-                    direct = best.mbps
-                    source = "selftest \(best.path)"
+                switch PhoneSpeedReading(selftestBody: body) {
+                case .measured(let mbps, let bytes, let took, let interface, let truncated):
+                    direct = mbps
+                    source = "selftest speed.bytesPerSecond"
+                    phoneBytes = bytes
+                    directDetail = "the phone downloaded \(formatBytes(UInt64(bytes))) in \(String(format: "%.1f", took)) s\(interface.map { " on \($0)" } ?? "")\(truncated ? ", stopped at the time limit" : "")"
+                case .failed(let why):
+                    directMissing = "the phone's own speed test failed: \(why)"
+                case .absent:
+                    directMissing = "the phone's answer has no speed result: its app is too old to run a speed test over the control API, or a self-test was already running without one. Update the phone app, or read the Speed line on its Diagnostics screen and pass --phone-mbps"
+                case .unreadable:
+                    directMissing = "the phone's self-test answer could not be read"
                 }
             } catch {
                 ctx.out.line("  selftest failed: \(describe(error))")
+                directMissing = "the selftest request failed"
             }
         }
 
@@ -151,12 +166,14 @@ enum Probes {
         let pass = result.ok && mbps >= required
         let report = SpeedReport(
             pass: pass, phoneDirectMbps: direct, phoneDirectSource: source, throughProxy: result, throughProxyMbps: mbps,
-            requiredMbps: required, windowSeconds: seconds, warmupSeconds: warmup, phoneSelftest: selftest
+            requiredMbps: required, windowSeconds: seconds, warmupSeconds: warmup, phoneSelftest: selftest,
+            phoneDirectBytes: phoneBytes
         )
         ctx.out.emit(report) {
             var lines: [String] = []
-            if let direct { lines.append(String(format: "phone direct   %.2f Mbit/s  (%@)", direct, source ?? "")) }
-            else { lines.append("phone direct   not available: no speed field in the selftest and no --phone-mbps given") }
+            if let direct { lines.append(String(format: "phone direct   %.2f Mbit/s  (%@%@)", direct, source ?? "", directDetail.map { "; \($0); this used cellular data" } ?? "")) }
+            else { lines.append("phone direct   not available: \(directMissing)") }
+            if let phoneBytes { lines.append("phone data used by the probe: \(formatBytes(UInt64(phoneBytes)))") }
             lines.append(String(format: "through proxy  %.2f Mbit/s over the window  (%@ in %.1f s, connect %.0f ms)", mbps, formatBytes(UInt64(result.bytes)), result.seconds, result.connectMilliseconds ?? 0))
             if let error = result.error { lines.append("transfer error: \(error)") }
             lines.append(String(format: "requirement    at least %.2f Mbit/s%@", required, direct == nil ? "" : " (the larger of \(floor) and half of phone direct)"))

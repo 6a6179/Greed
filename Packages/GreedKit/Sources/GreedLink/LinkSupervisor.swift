@@ -19,12 +19,15 @@ public struct LinkConfiguration: Sendable {
     public var probeDeadline: Double
     /// LAN fallback and leak visibility. Off by default, so the USB behaviour is unchanged until the app asks.
     public var lan: LanOptions
+    /// While a USB device is attached but silent and the LAN carries the traffic, how long to go between USB probes
+    /// (a plug-in, an unplug or a wake probes at once).
+    public var usbRecheckInterval: Double
 
     public init(
         usbmux: UsbmuxClient = UsbmuxClient(), phonePort: UInt16 = Wire.phoneProxyPort,
         forwarderPort: UInt16 = Wire.macForwarderPort, preferredUDID: String? = nil, healthyInterval: Double = 5,
         unhealthyBackoff: [Double] = [0.5, 1, 2], idleInterval: Double = 10, silenceDeadline: Double = 2, probeDeadline: Double = 5,
-        lan: LanOptions = LanOptions()
+        lan: LanOptions = LanOptions(), usbRecheckInterval: Double = 15
     ) {
         self.usbmux = usbmux
         self.phonePort = phonePort
@@ -36,6 +39,7 @@ public struct LinkConfiguration: Sendable {
         self.silenceDeadline = silenceDeadline
         self.probeDeadline = probeDeadline
         self.lan = lan
+        self.usbRecheckInterval = usbRecheckInterval
     }
 }
 
@@ -71,6 +75,10 @@ public struct LinkSnapshot: Sendable, Equatable, Codable {
     /// The attached device `phone` was read from, or nil when there is no status or it came over the LAN. A status is only
     /// ever tied to a device through this, never through `selectedUDID`, which can already name another phone.
     public var phoneUDID: String?
+    /// A USB device is attached but did not answer, and the LAN is carrying the traffic instead.
+    public var usbSilent = false
+    /// What the silent USB probe said, when it said anything.
+    public var usbSilentDetail: String?
 
     public var isSimulator: Bool { phone?.isSimulator ?? false }
 }
@@ -97,6 +105,11 @@ public actor LinkSupervisor {
     private static let lanSource = "lan"
     private var lastProbeAt: Date?
     private var lastProbeMilliseconds: Double?
+    private var usbSilent = false
+    private var usbSilentDetail: String?
+    /// The last USB probe that failed while the LAN took over, so the LAN is not interrupted by a probe of a dead cable
+    /// on every cycle.
+    private var usbFailure: (deviceID: Int, outcome: ProbeOutcome, at: ContinuousClock.Instant)?
     private var subscribers: [Int: AsyncStream<LinkSnapshot>.Continuation] = [:]
     private var nextSubscriber = 0
     private var eventsTask: Task<Void, Never>?
@@ -114,13 +127,14 @@ public actor LinkSupervisor {
         let target = dialTarget
         let client = configuration.usbmux
         let port = configuration.phonePort
+        // Until the first probe pass picks a route, a client would be accepted and then dropped by a dial with no route.
         forwarder = LinkForwarder(dialer: PhoneDialer(label: "selected link") { queue in
             switch target.value {
             case .none: throw UsbmuxError.badDevice
             case .usb(let id): return try await client.connect(deviceID: id, port: port, queue: queue)
             case .lan(let dialer): return try await dialer.dial(queue)
             }
-        })
+        }, startUndecided: true)
     }
 
     /// Starts the forwarder and the background work. Returns the forwarder's bound port.
@@ -156,6 +170,8 @@ public actor LinkSupervisor {
         probeTask = nil
         started = false
         forwarder.stop()
+        // The next start() has no link decision either.
+        forwarder.holdUntilDecided()
         // Stale device lists and health would otherwise be shown after a restart until the first event arrives.
         devices = [:]
         settled = false
@@ -166,6 +182,9 @@ public actor LinkSupervisor {
         lastProbeAt = nil
         lastProbeMilliseconds = nil
         linkKind = .none
+        usbSilent = false
+        usbSilentDetail = nil
+        usbFailure = nil
         dialTarget.value = .none
         for continuation in subscribers.values { continuation.finish() }
         subscribers.removeAll()
@@ -205,7 +224,8 @@ public actor LinkSupervisor {
                 phone: tracker.status, link: linkKind, lanEnabled: configuration.lan.enabled, bypassedBytes: lanStatus.bypassedBytes,
                 bypassWindowMinutes: lanStatus.bypassWindowMinutes
             ),
-            phoneUDID: tracker.status == nil ? nil : statusUDID
+            phoneUDID: tracker.status == nil ? nil : statusUDID,
+            usbSilent: usbSilent && linkKind == .lan, usbSilentDetail: usbSilent && linkKind == .lan ? usbSilentDetail : nil
         )
     }
 
@@ -272,6 +292,10 @@ public actor LinkSupervisor {
 
     private func probeLoop() async {
         var failures = 0
+        // Set once the forwarder has been told whether to serve; before that it holds the clients it accepts.
+        var decided = false
+        // Whether the last wait ended on a signal (a plug, an unplug, a wake) rather than on its timeout.
+        var signaled = true
         // The first verdict waits for the first usbmux event, so a device that is already attached is not reported as missing.
         await wakeup.wait(timeout: 2)
         while !Task.isCancelled {
@@ -279,23 +303,55 @@ public actor LinkSupervisor {
             let device = selectedDevice()
             var outcome = ProbeOutcome.noDevice
             var source: String?
+            // The device `outcome` was read from, nil when it came from the LAN or there is none.
+            var usbDevice: UsbmuxDevice?
+            var silentUsb: ProbeOutcome?
             if let device {
-                source = device.serialNumber
-                dialTarget.value = .usb(device.deviceID)
-                linkKind = .usb
-                let probe = PhoneProbe(
-                    dialer: .usbmux(client: configuration.usbmux, deviceID: device.deviceID, port: configuration.phonePort),
-                    silenceDeadline: configuration.silenceDeadline, deadline: configuration.probeDeadline
-                )
-                let started = ContinuousClock.now
-                outcome = await probe.probe()
-                // stop() landed during the probe: its reset state must not be overwritten.
-                if Task.isCancelled { break }
-                let elapsed = started.duration(to: .now)
-                lastProbeMilliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-                lastProbeAt = Date()
-                // The device may have changed while the probe ran; its answer then says nothing about the new one.
-                if selectedDevice()?.deviceID != device.deviceID { continue }
+                if usbFailure?.deviceID != device.deviceID { usbFailure = nil }
+                var usbOutcome: ProbeOutcome
+                if let failure = usbFailure, linkKind == .lan, !signaled,
+                   failure.at.duration(to: .now) < .seconds(configuration.usbRecheckInterval) {
+                    usbOutcome = failure.outcome
+                } else {
+                    // A working LAN link stays the route until the USB probe has answered.
+                    if linkKind != .lan {
+                        dialTarget.value = .usb(device.deviceID)
+                        linkKind = .usb
+                    }
+                    // Clients held at startup stay held through the probe: the route is not known until it and any LAN fallback answer.
+                    let probe = PhoneProbe(
+                        dialer: .usbmux(client: configuration.usbmux, deviceID: device.deviceID, port: configuration.phonePort),
+                        silenceDeadline: configuration.silenceDeadline, deadline: configuration.probeDeadline
+                    )
+                    let started = ContinuousClock.now
+                    usbOutcome = await probe.probe()
+                    // stop() landed during the probe: its reset state must not be overwritten.
+                    if Task.isCancelled { break }
+                    let elapsed = started.duration(to: .now)
+                    lastProbeMilliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
+                    lastProbeAt = Date()
+                    // The device may have changed while the probe ran; its answer then says nothing about the new one.
+                    if selectedDevice()?.deviceID != device.deviceID { continue }
+                    usbFailure = usbOutcome.isSuccess ? nil : (device.deviceID, usbOutcome, .now)
+                }
+                // A cable that is attached but silent (a locked phone may pass nothing) must not hide a LAN link that works.
+                if !usbOutcome.isSuccess, let lanState, configuration.lan.enabled, lanState.hasPairing() {
+                    // Nil means the device changed while the LAN was probed; the loop starts over.
+                    guard let found = await lanCycle(lanState, fallbackFor: device.deviceID) else { continue }
+                    if Task.isCancelled { break }
+                    if case .status = found {
+                        source = Self.lanSource
+                        outcome = found
+                        silentUsb = usbOutcome
+                    }
+                }
+                if source == nil {
+                    source = device.serialNumber
+                    usbDevice = device
+                    outcome = usbOutcome
+                    dialTarget.value = .usb(device.deviceID)
+                    linkKind = .usb
+                }
             } else if let lanState, configuration.lan.enabled, usbAvailability() == .absent {
                 // Nil means USB came back while the LAN was probed; the loop starts over on the USB path.
                 guard let found = await lanCycle(lanState) else { continue }
@@ -307,16 +363,19 @@ public actor LinkSupervisor {
                 linkKind = .none
                 lastProbeMilliseconds = nil
             }
+            usbSilent = silentUsb != nil
+            usbSilentDetail = silentUsb.flatMap { $0.detail ?? $0.className }
             // One phone's last status must not be shown (or remembered) for another phone or for the other link.
             if source != trackedSource {
                 tracker = HealthTracker()
                 trackedSource = source
             }
             tracker.record(outcome)
-            statusUDID = tracker.status == nil ? nil : device?.serialNumber
+            statusUDID = tracker.status == nil ? nil : usbDevice?.serialNumber
             forwarder.setFastReject(!tracker.state.phoneIsServing)
+            decided = true
             lanState?.notePhone(tracker.status)
-            if let device, case .status(let status) = outcome, let lanState { await refreshPairing(lanState, device: device, status: status) }
+            if let usbDevice, case .status(let status) = outcome, let lanState { await refreshPairing(lanState, device: usbDevice, status: status) }
             await sampleLeak()
             publish()
 
@@ -332,18 +391,21 @@ public actor LinkSupervisor {
                 delay = steps.isEmpty ? 2 : steps[min(failures, steps.count - 1)]
                 failures += 1
             }
-            await wakeup.wait(timeout: delay)
+            signaled = await wakeup.wait(timeout: delay)
             if Task.isCancelled { break }
         }
     }
 
-    /// USB is absent: look for the paired phone on the LAN. Returns what the probe loop records.
-    private func lanCycle(_ lan: LanState) async -> ProbeOutcome? {
+    /// Looks for the paired phone on the LAN. Returns what the probe loop records. With `fallbackFor` set, that USB device
+    /// is attached but did not answer: the caller keeps the route and the link kind when the LAN does not answer either.
+    private func lanCycle(_ lan: LanState, fallbackFor deviceID: Int? = nil) async -> ProbeOutcome? {
         lan.loadPairing()
         guard let pairing = lan.pairing else {
             lan.noteNotPaired()
-            dialTarget.value = .none
-            linkKind = .none
+            if deviceID == nil {
+                dialTarget.value = .none
+                linkKind = .none
+            }
             return .noDevice
         }
         let started = ContinuousClock.now
@@ -351,13 +413,20 @@ public actor LinkSupervisor {
         let elapsed = started.duration(to: .now)
         lastProbeMilliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
         lastProbeAt = Date()
-        // USB may have come back while the LAN was being probed; USB wins, so this answer is dropped.
-        guard usbAvailability() == .absent else { return nil }
+        if let deviceID {
+            // A different device now says nothing about the one that was silent.
+            guard selectedDevice()?.deviceID == deviceID else { return nil }
+        } else {
+            // USB may have come back while the LAN was being probed; USB wins, so this answer is dropped.
+            guard usbAvailability() == .absent else { return nil }
+        }
         lan.noteCycle(result)
         let choice = LinkSelector.choose(usb: .absent, lanEnabled: true, paired: true, usableCandidate: result.chosen?.candidate)
         guard choice.kind == .lan, let chosen = result.chosen, case .authenticated(let status) = chosen.outcome else {
-            dialTarget.value = .none
-            linkKind = .none
+            if deviceID == nil {
+                dialTarget.value = .none
+                linkKind = .none
+            }
             // A link that worked and is now gone counts as a failure with hysteresis, not as "nothing attached".
             return lan.everActive ? .failed("LAN link lost: \(lan.status().lastError ?? "no candidate answered")") : .noDevice
         }
@@ -460,7 +529,7 @@ final class DialTarget: Sendable {
 final class Wakeup: Sendable {
     private struct State {
         var pending = false
-        var waiter: CheckedContinuation<Void, Never>?
+        var waiter: CheckedContinuation<Bool, Never>?
         /// Identifies the current wait, so a timer that outlives its wait cannot wake a later one.
         var generation = 0
     }
@@ -468,7 +537,7 @@ final class Wakeup: Sendable {
     private let state = Mutex(State())
 
     func signal() {
-        let waiter = state.withLock { s -> CheckedContinuation<Void, Never>? in
+        let waiter = state.withLock { s -> CheckedContinuation<Bool, Never>? in
             if let w = s.waiter {
                 s.waiter = nil
                 return w
@@ -476,19 +545,21 @@ final class Wakeup: Sendable {
             s.pending = true
             return nil
         }
-        waiter?.resume()
+        waiter?.resume(returning: true)
     }
 
     /// Wakes the wait numbered `generation`, if it is still the current one.
     private func expire(_ generation: Int) {
-        state.withLock { s -> CheckedContinuation<Void, Never>? in
+        state.withLock { s -> CheckedContinuation<Bool, Never>? in
             guard s.generation == generation else { return nil }
             defer { s.waiter = nil }
             return s.waiter
-        }?.resume()
+        }?.resume(returning: false)
     }
 
-    func wait(timeout: Double) async {
+    /// Returns true when a signal ended the wait, false when it timed out or was cancelled.
+    @discardableResult
+    func wait(timeout: Double) async -> Bool {
         let generation = state.withLock { s -> Int in
             s.generation += 1
             return s.generation
@@ -497,25 +568,26 @@ final class Wakeup: Sendable {
             do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
             expire(generation)
         }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let signaled = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 // onCancel has already run (and found no waiter) when the task was cancelled before it got here.
                 let cancelled = Task.isCancelled
-                let immediate = state.withLock { s -> Bool in
+                let immediate = state.withLock { s -> Bool? in
                     if s.pending {
                         s.pending = false
                         return true
                     }
-                    if cancelled { return true }
+                    if cancelled { return false }
                     s.waiter = continuation
-                    return false
+                    return nil
                 }
-                if immediate { continuation.resume() }
+                if let immediate { continuation.resume(returning: immediate) }
             }
         } onCancel: {
             expire(generation)
         }
         timer.cancel()
+        return signaled
     }
 }
 #endif

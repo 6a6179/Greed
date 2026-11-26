@@ -55,14 +55,14 @@ Expect `devices: 1`. With `none attached`, fix the cable and the Trust prompt be
 Packages/GreedKit/.build/release/greedctl forward
 ```
 
-Wait for `ready`. The words you may see, and what to do:
+Wait for `ready`. A request made before the first state is printed is held for up to 5 seconds until the link is decided, then served or refused; it is not dropped. The words you may see, and what to do:
 
 | State | Meaning | Do this |
 |---|---|---|
 | `noDevice` | usbmuxd shows no usable device | cable, unlock, Trust |
 | `lockedOrUntrusted` | a device is attached but will not talk | unlock it, tap Trust, wait a few seconds |
 | `appNotListening` | the device is there, nothing listens on port 41080 | open Greed and tap Start |
-| `phoneSuspended` | the connection is accepted and nobody answers: the app is suspended | bring Greed to the foreground. If this happens while it should be running, that is a T6 failure |
+| `phoneSuspended` | the connection is accepted and nobody answers: the app is suspended or the phone is locked (the Mac shows "The iPhone is not answering") | unlock the phone and bring Greed to the foreground. If the phone's own journal shows no suspension, the link is the problem, not the app. If this happens while Greed should be running, that is a T6 failure |
 | `noCellular` | the app is serving but has no cellular path | check Cellular Data for Greed, airplane mode, signal |
 | `hotspotActive` | works, but Personal Hotspot is on | expected only in T8 |
 | `apiMismatch` | app and Mac tool speak different API versions | rebuild both from the same commit |
@@ -124,7 +124,7 @@ and the phone log:
 |---|---|
 | **Pass** | `PASS`: 20 of 20 status requests answered, the slowest under 1000 ms. It also prints the app's full status; check `api 1`, the git SHA you expect, and `listener ready`. |
 | **`appNotListening` / connection refused** | Greed is not running or has no listener on 41080. Tap Start. If it is running, read the Main screen for the listener state. |
-| **`phoneSuspended` / no bytes** | The app was suspended. Bring it to the foreground and retest. Repeats while it is in the foreground are a phone bug. |
+| **`phoneSuspended` / no bytes** | The app was suspended, or the phone is locked and passes nothing over USB. Unlock it, bring Greed to the foreground and retest. Repeats while it is in the foreground are a phone bug. |
 | **`muxError` / `lockedOrUntrusted`** | usbmuxd refuses the connection. Unlock the phone, accept Trust, try another cable or port. |
 | **Everything fails** but `"$GC" devices` shows the phone | Compare with Apple's own tool in the next step before blaming the native client. |
 
@@ -148,15 +148,17 @@ Preconditions: phone Wi-Fi off, Personal Hotspot off, the Mac is not connected t
 
 You need two large static files on **plain HTTP** from two unrelated hosts, each at least 150 MB. Use ordinary file hosts such as a Linux mirror or a vendor download server, not speed-test sites: speed-test hosts are exactly what a carrier may treat differently. Write `HOST1` and `HOST2` URLs down. The probe measures plain HTTP only.
 
-Leg A is the phone downloading by itself over its pinned cellular path, which the app's self-test reports (if your build's self-test has no speed field, see below). Leg B is the Mac downloading through the proxy. Run them interleaved, A B A B, so a changing signal does not fool you.
+Leg A is the phone downloading by itself over its pinned cellular path. `probe speed` asks the phone for it through the self-test. Leg B is the Mac downloading through the proxy. Run them interleaved, A B A B, so a changing signal does not fool you.
 
-Mac through the proxy, host 1, 15 seconds of warm-up and then a 60 second window. If the phone's self-test reports its own download speed, the probe runs leg A for you and compares:
+Mac through the proxy, host 1, 15 seconds of warm-up and then a 60 second window. The probe first asks the phone to download up to 10 MB for at most 12 seconds over cellular (`--phone-bytes` and `--phone-seconds` change that), prints how much the phone moved, and compares:
 
 ```bash
 "$GC" probe speed --url http://HOST1/bigfile --seconds 60 --warmup 15
 ```
 
-If it says the phone-direct number is not available, read it off the app's self-test screen and pass it in (Mbit/s):
+That download counts against the phone's data plan, and it is from a speed-test host, which a carrier may treat differently from your two file hosts. Run it with the Mac idle: live Mac traffic shares the same link and makes the phone-direct number too low. If the phone stopped at the time limit, the line says so; the rate is still real.
+
+If it says the phone-direct number is not available, the line says why. A phone app built before this feature, or a self-test that was already running without a speed test, has no speed result: update the phone app, or read the number off the app's Diagnostics screen (switch on "Include speed test") and pass it in (Mbit/s):
 
 ```bash
 "$GC" probe speed --url http://HOST1/bigfile --seconds 60 --warmup 15 --phone-mbps 40
@@ -187,7 +189,7 @@ Then as an iPhone:
 | **B is near 0.6 Mbit/s while A is fast** | The carrier is classifying the traffic by content or fingerprint. There is no fix on the phone. This is the project-ending result: stop and write it down. (A server you own, reached through an encrypted phone-originated tunnel, is the only remedy and is not part of this build.) |
 | **Only the desktop-UA run is slow** | The carrier is keying on the user agent of plain HTTP. HTTPS traffic would be unaffected. Note it. |
 
-Also keep the numbers: they are the evidence for the T10 comparison tomorrow. Note the total megabytes moved in this test.
+Also keep the numbers: they are the evidence for the T10 comparison tomorrow. Note the total megabytes moved in this test, including the phone's own download on every `probe speed` run that does not use `--skip-selftest` or `--phone-mbps` (the probe prints it).
 
 ## T4. NAT64 and IPv4 literals
 
@@ -296,6 +298,7 @@ Read `suspensions` and the last gap.
 | **K1 fails, K4 passes** | Background keepalive is not enough on this iOS version. Climb the ladder (location with its background activity session, audio, both, Always authorization) and keep the lowest rung that passes. If none does, the foreground hold is the only reliable mode. |
 | **Phone reports no gap but the Mac's probes fail** | The USB link is the problem, not the app. Check the accessory setting from section 0. |
 | **`phoneSuspended` right when the screen locks** | Expected for K0 and for any mode that does not work. |
+| **"The iPhone is not answering" but the phone reports no gap** | The USB link is silent while the phone is locked, not the app. With LAN fallback on and the phone paired, the Mac keeps using the LAN and says so in a note; the USB cable is probed again every 15 s, or at once on a plug, unplug or wake. |
 
 ## T7. Load
 
@@ -307,7 +310,9 @@ You need two URLs on a plain HTTP host: a file of at least 1 MiB (`SMALL`) and a
 
 This opens 300 transfers of 1 MiB each, 100 at a time, then runs one 60 second bulk transfer. Watch the phone for heat during the run; the thermal state and CPU are not in the control API, so read them off the phone.
 
-Why 100 at a time: the phone refuses new handshakes beyond 128 in progress at once (the design's handshake cap). A burst of 300 simultaneous connects therefore produces refusals by design, which shows up as SOCKS reply `0x01` and a rising `refused` count. A real browser opens far fewer at once. If you want to see the cap, run with `--concurrency 300`, and expect failures.
+Why 100 at a time: the phone refuses new handshakes beyond 128 in progress at once (the design's handshake cap). A burst of 300 simultaneous connects therefore produces refusals by design, which shows up as SOCKS reply `0x01` and a rising `refused` count.
+
+The `refused` count includes every reason, not only the handshake cap. To see why, run `"$GC" status` (the `refused by` line), open Diagnostics on the phone (Refused connections), or open Diagnostics in the Mac menu. The reasons are `too many at once` (this cap), `went quiet before asking for anything` (a connection that opened and said nothing), `blocked destination` (with what kind of address), `wrong LAN token` and a few more. The counts are totals since the phone app started and start again at zero when it restarts. A phone app built before this feature reports only the total, and `status` says so. A real browser opens far fewer at once. If you want to see the cap, run with `--concurrency 300`, and expect failures.
 
 | | |
 |---|---|
@@ -539,6 +544,8 @@ To run the whole up, down, compare cycle in one command, which is also a fast re
 
 ### The `kill -9` matrix (the dead-man switch)
 
+Helper log: a failed request now writes one line, `request <verb> failed: <code>`, and every `tunnel down` line ends with its cause in parentheses, for example `tunnel down (requested)` or `tunnel down (step failed: backend-failure)`. This needs the updated helper (Update helper in the Helper window). The Mac app also logs failed starts to the unified log (subsystem `app.greed.mac`, category `mode`), and its state dump lists each notice with its title and body.
+
 The claim is that however the app or the helper dies, the Mac's network comes back. Run each row, then run `verify-clean --check` and `helper status`. Keep the output of every row.
 
 For rows 1 to 4, start the mode in one Terminal (`"$GC" tunnel up` or `"$GC" proxy on`), and in a second Terminal find the process:
@@ -564,6 +571,8 @@ After every row:
 ```
 
 ### T14. LAN and hotspot (Mac side)
+
+A USB cable that is attached but silent no longer blocks a working LAN link: if the USB probe fails and the paired phone answers on the LAN, the Mac uses the LAN (`link` stays `lan`, `usbSilent` is true in the JSON snapshot). It uses USB again as soon as USB answers.
 
 This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **With token** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
 

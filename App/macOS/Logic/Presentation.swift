@@ -76,6 +76,9 @@ struct Presentation: Equatable {
             if assessment.level == .info { notes.append(assessment.text) } else { warnings.append(assessment.text) }
         }
         warnings.append(contentsOf: snapshot.warnings.map(\.message))
+        if snapshot.usbSilent, snapshot.link == .lan {
+            notes.append("The USB cable is attached but the iPhone is not answering on it (it may be locked). Using the LAN.")
+        }
         if snapshot.state == .hotspotActive, !snapshot.warnings.contains(where: { $0.kind == .hotspotActive }) {
             warnings.append("Personal Hotspot is on, so the iPhone may route traffic over it.")
         }
@@ -150,7 +153,11 @@ struct Presentation: Equatable {
             let expired = SigningExpiry.deadAppFix(remembered: rememberedExpiry, now: now)
             return (.problem, "Greed is not running on the iPhone", expired ?? "Open Greed on the iPhone and tap Start.")
         case .phoneSuspended:
-            return (.problem, "Greed on the iPhone is asleep", "Open Greed on the iPhone and keep it in front until a keep-alive layer is on.")
+            let why = s.detail.map { " (\($0))" } ?? ""
+            return (
+                .problem, "The iPhone is not answering",
+                "It may be locked, or Greed may be suspended. Unlock the iPhone and open Greed. If it keeps happening, keep Greed in front until a keep-alive layer is on.\(why)"
+            )
         case .noCellular:
             return (.problem, "The iPhone has no cellular data", "Turn on Cellular Data for Greed in the iPhone's Settings, under Cellular.")
         case .hotspotActive:

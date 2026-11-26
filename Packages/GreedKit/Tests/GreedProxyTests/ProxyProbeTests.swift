@@ -46,6 +46,45 @@ extension ProxyTests {
             #expect(r.bytesPerSecond > 0)
         }
 
+        @Test func downloadSpeedStopsAtTheByteLimit() async throws {
+            let origin = try await LocalOrigin.start(.http)
+            defer { origin.stop() }
+            let r = await DiagnosticsProbes.downloadSpeed(egress: .systemDefault, endpoint: ProbeEndpoint(host: "127.0.0.1", port: origin.port, path: "/bytes/8000000?seed=2", tls: false), timeout: 20, byteLimit: 200_000)
+            #expect(r.ok, "\(r.error ?? "")")
+            #expect(r.bytes >= 200_000 && r.bytes < 8_000_000)
+            #expect(r.truncated == nil)
+        }
+
+        /// The echo origin answers the request text back and then goes quiet, so a request that smuggles a blank line
+        /// into its path gets a head and a short body and then a stall: a transfer the clock has to end.
+        private func stalling(_ origin: LocalOrigin, body: String) -> ProbeEndpoint {
+            ProbeEndpoint(host: "127.0.0.1", port: origin.port, path: "200 HTTP/1.0\r\n\r\n\(body)", tls: false)
+        }
+
+        @Test func aTimeoutAfterTheBodyStartedIsATruncatedSampleNotAnError() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            let r = await DiagnosticsProbes.downloadSpeed(egress: .systemDefault, endpoint: stalling(origin, body: String(repeating: "x", count: 500)), timeout: 1)
+            #expect(r.ok, "\(r.error ?? "")")
+            #expect(r.truncated == true)
+            #expect(r.bytes > 0 && r.bytesPerSecond > 0)
+        }
+
+        @Test func aTimeoutWithNoBodyIsAnErrorNotARate() async throws {
+            let origin = try await LocalOrigin.start(.echo)
+            defer { origin.stop() }
+            let r = await DiagnosticsProbes.downloadSpeed(egress: .systemDefault, endpoint: ProbeEndpoint(host: "127.0.0.1", port: origin.port, path: "200", tls: false), timeout: 1)
+            #expect(!r.ok)
+            #expect(r.error == "timeout")
+            #expect(r.truncated == nil)
+        }
+
+        @Test func speedResultFromAnOlderPhoneDecodes() throws {
+            let old = #"{"ok":true,"bytes":1000,"seconds":0.5,"bytesPerSecond":2000,"timeToFirstByteMilliseconds":12}"#
+            let r = try GreedJSON.decode(SpeedResult.self, from: Array(old.utf8))
+            #expect(r.ok && r.bytes == 1000 && r.truncated == nil && r.interfaceName == nil)
+        }
+
         @Test func nat64ProbeInfersThePrefixAndReportsAbsence() async throws {
             let prefix = NAT64Prefix(GreedProtocol.IPv6Address(string: "64:ff9b::")!, length: 96)!
             let answers = NAT64Discovery.wellKnownIPv4.map { prefix.synthesize($0) }

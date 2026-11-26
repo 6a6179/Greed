@@ -102,6 +102,10 @@ final class AppModel {
     /// The last effective signing expiry seen per iPhone, for the day its app no longer starts.
     private(set) var signingMemory = SigningMemory.load()
     @ObservationIgnored let logger = Logger(subsystem: "app.greed.mac", category: "state")
+    /// Failures are logged at a level the unified log keeps. The state dump above is info and is not kept.
+    @ObservationIgnored let modeLogger = Logger(subsystem: "app.greed.mac", category: "mode")
+    /// The last failed starts and refusals, newest last, so a retry does not erase the first one.
+    private(set) var recentFailures: [String] = []
     @ObservationIgnored private var phoneUnavailableSince: Date?
     @ObservationIgnored private var factsTick = 0
 
@@ -467,6 +471,7 @@ final class AppModel {
             Task { await refreshFacts() }
         } catch {
             let failure = error as? HelperClientError ?? .disconnected("\(error)")
+            modeLogger.error("mode \(target.rawValue, privacy: .public) failed: \(String(describing: failure), privacy: .public)")
             post(NoticeFactory.failed(failure, mode: target))
             if previous.needsHelper, previous != target {
                 // Switching takes the old mode down first, so "your network is as it was" does not hold.
@@ -623,6 +628,11 @@ final class AppModel {
     }
 
     func post(_ notice: Notice) {
+        if notice.severity != .info {
+            let line = NoticeFactory.logLine(for: notice)
+            if notice.severity == .error { modeLogger.error("\(line, privacy: .public)") } else { modeLogger.notice("\(line, privacy: .public)") }
+            recentFailures = Array((recentFailures + [line]).suffix(20))
+        }
         dismissedNotices.remove(notice.id)
         transientNotices.removeAll { $0.id == notice.id }
         transientNotices.append(notice)

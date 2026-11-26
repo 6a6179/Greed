@@ -78,10 +78,20 @@ public struct SelftestOptions: Sendable, Equatable {
     /// The speed test downloads tens of megabytes over cellular, so it is opt-in.
     public var includeSpeed = false
     public var probeTimeout: Double = 10
+    /// Most the speed test downloads. The phone screen keeps the larger default; the control API asks for less.
+    public var speedBytes = 25_000_000
+    /// Longest the speed test runs. What it moved by then is reported, marked as stopped at the limit.
+    public var speedSeconds: Double = 30
 
-    public init(includeSpeed: Bool = false, probeTimeout: Double = 10) {
+    public init(includeSpeed: Bool = false, probeTimeout: Double = 10, speedBytes: Int = 25_000_000, speedSeconds: Double = 30) {
         self.includeSpeed = includeSpeed
         self.probeTimeout = probeTimeout
+        self.speedBytes = speedBytes
+        self.speedSeconds = speedSeconds
+    }
+
+    public init(_ request: SelftestRequest) {
+        self.init(includeSpeed: request.speed, speedBytes: request.speedBytes, speedSeconds: Double(request.speedSeconds))
     }
 }
 
@@ -100,9 +110,10 @@ public struct SelftestContext: Sendable, Equatable {
 
 public struct DiagnosticsEndpoints: Sendable, Equatable {
     public var publicIP: ProbeEndpoint
-    public var speed: ProbeEndpoint
+    /// Nil means the public download host, sized by the request. Tests aim it at a loopback origin.
+    public var speed: ProbeEndpoint?
 
-    public init(publicIP: ProbeEndpoint = .publicIP, speed: ProbeEndpoint = .download()) {
+    public init(publicIP: ProbeEndpoint = .publicIP, speed: ProbeEndpoint? = nil) {
         self.publicIP = publicIP
         self.speed = speed
     }

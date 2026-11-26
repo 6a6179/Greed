@@ -77,8 +77,10 @@ extension LinkTests {
         }
 
         @Test func theRealMacCanBeCapturedReadOnlyAsAnOrdinaryUser() throws {
+            // Greed may be running on the Mac that runs the tests, so its own keys may be there. What this checks is that an
+            // ordinary user can read the real state at all, and that whatever counts as Greed's is a network key.
             let snap = try VerifyClean.capture()
-            #expect(snap.greedKeys.isEmpty, "this Mac has Greed state in the dynamic store: \(snap.greedKeys)")
+            #expect(snap.greedKeys.allSatisfy { $0.hasPrefix("State:/Network/") }, "unexpected Greed keys: \(snap.greedKeys)")
             #expect(!snap.dns.isEmpty)
         }
     }

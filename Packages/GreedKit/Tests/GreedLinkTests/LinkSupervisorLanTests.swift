@@ -26,10 +26,10 @@ private func lanOptions(
     return o
 }
 
-private func configuration(_ mux: FakeUsbmuxd, lan: LanOptions) -> LinkConfiguration {
+private func configuration(_ mux: FakeUsbmuxd, lan: LanOptions, usbRecheckInterval: Double = 15) -> LinkConfiguration {
     LinkConfiguration(
         usbmux: UsbmuxClient(socketPath: mux.socketPath), forwarderPort: 0, healthyInterval: 0.2, unhealthyBackoff: [0.05, 0.1], idleInterval: 0.3,
-        silenceDeadline: 0.6, probeDeadline: 3, lan: lan
+        silenceDeadline: 0.6, probeDeadline: 3, lan: lan, usbRecheckInterval: usbRecheckInterval
     )
 }
 
@@ -72,6 +72,136 @@ extension LinkTests {
             #expect(await reaches(supervisor) { $0.link == .usb && $0.state == .ready })
             let viaUsb = try await curlThroughSocks(proxyPort: forwarderPort, url: "http://127.0.0.1:\(origin.port)/hello")
             #expect(viaUsb.exitCode == 0)
+        }
+
+        // MARK: A USB cable that is attached but silent
+
+        @Test func aSilentUsbCableWithAWorkingLanFallsBackToTheLanAndUsbTakesBackWhenItAnswers() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let origin = try await LocalOrigin.start(.http)
+            defer { origin.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()]), usbRecheckInterval: 0.3))
+            let port = try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            #expect(await reaches(supervisor) { $0.state == .ready && $0.link == .lan && $0.usbSilent })
+            let snap = await supervisor.current()
+            #expect(!snap.forwarder.fastReject)
+            #expect(snap.usbSilentDetail != nil)
+            #expect(snap.phoneUDID == nil, "the status came over the LAN, not from the attached device")
+            let viaLan = try await curlThroughSocks(proxyPort: port, url: "http://127.0.0.1:\(origin.port)/hello")
+            #expect(viaLan.exitCode == 0)
+
+            mux.faults.acceptThenSilent = false
+            #expect(await reaches(supervisor) { $0.link == .usb && $0.state == .ready && !$0.usbSilent })
+            let viaUsb = try await curlThroughSocks(proxyPort: port, url: "http://127.0.0.1:\(origin.port)/hello")
+            #expect(viaUsb.exitCode == 0)
+        }
+
+        @Test func aClientHeldAtStartupGoesToTheLanNotTheSilentCable() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let origin = try await LocalOrigin.start(.http)
+            defer { origin.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let port = try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            let early = try await curlThroughSocks(proxyPort: port, url: "http://127.0.0.1:\(origin.port)/hello", maxTime: 8)
+            #expect(early.exitCode == 0, "a client that arrives before the first probe must not be dialled over the silent cable")
+            #expect(await supervisor.current().link == .lan)
+        }
+
+        @Test func attachingASilentCableNeverTakesTheLinkAwayFromAWorkingLan() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let origin = try await LocalOrigin.start(.http)
+            defer { origin.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let port = try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+
+            let seen = Locked<[LinkSnapshot]>([])
+            let stream = await supervisor.snapshots()
+            let collector = Task { for await snapshot in stream { seen.withLock { $0.append(snapshot) } } }
+            defer { collector.cancel() }
+            mux.attach(.init(deviceID: 1, udid: fakeUDID))
+            #expect(await reaches(supervisor) { $0.usbSilent })
+            let during = try await curlThroughSocks(proxyPort: port, url: "http://127.0.0.1:\(origin.port)/hello")
+            #expect(during.exitCode == 0)
+
+            let all = seen.withLock { $0 }
+            #expect(all.contains { $0.devices.count == 1 })
+            #expect(!all.contains { $0.link == .usb }, "no snapshot may show the silent cable as the link")
+            #expect(!all.contains { $0.state != .ready }, "the phone was reachable the whole time")
+            #expect(!all.contains { $0.forwarder.fastReject })
+        }
+
+        @Test func aSilentCableAndADeadLanIsStillANonAnsweringPhone() async throws {
+            let phone = try await LanPhone.start()
+            let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            await phone.stop()
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            #expect(await reaches(supervisor) { $0.state == .phoneSuspended })
+            let snap = await supervisor.current()
+            #expect(snap.forwarder.fastReject)
+            #expect(!snap.usbSilent)
+            #expect(snap.link == .usb)
+        }
+
+        @Test func aSilentCableWithTheLanOffOrUnpairedKeepsTheUsbOnlyBehaviour() async throws {
+            for (enabled, pairs) in [(false, true), (true, false)] {
+                let phone = try await LanPhone.start()
+                let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+                mux.faults.acceptThenSilent = true
+                let dir = try temporaryDirectory("sup")
+                let store = PairingStore(directory: dir)
+                if pairs { try store.save(phone.pairing) }
+                let supervisor = LinkSupervisor(
+                    configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()], enabled: enabled))
+                )
+                try await supervisor.start()
+                #expect(await reaches(supervisor) { $0.state == .phoneSuspended })
+                let snap = await supervisor.current()
+                #expect(snap.link == .usb && !snap.usbSilent && snap.forwarder.fastReject)
+                #expect(await phone.engine.snapshot().sessions.total == 0, "the LAN is not tried without LAN access and a pairing")
+                await supervisor.stop()
+                mux.stop()
+                await phone.stop()
+                try? FileManager.default.removeItem(at: dir)
+            }
         }
 
         @Test func anUnpairedMacDoesNotUseTheLanAndSaysWhy() async throws {

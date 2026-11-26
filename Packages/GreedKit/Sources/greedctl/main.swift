@@ -12,12 +12,15 @@ Every command takes --json. Device serial numbers are shortened unless --full-ud
   status                                the phone's control-API status
   get <route> [--query q]               raw GET of a control route (ping status survey config log export pair time)
   config [--egress P] [--ipv4-literal S] show, or change (Lab mode on), the phone's lab config
-  selftest | mark <label>               POST /selftest, POST /mark
+  selftest [--speed --phone-bytes N --phone-seconds S]   POST /selftest; --speed also downloads on the phone over cellular
+  mark <label>                          POST /mark
   forward [--port N] [--duration S] [--lan] [--monitor-bypass] [--manual ADDR]... [--store-dir DIR]
                                         run the forwarder on 127.0.0.1 (default \(47080)) with health probing; --lan adds the paired-LAN fallback
                                         when USB is absent, --monitor-bypass counts bytes on the hotspot-facing interface that skip Greed
   probe link|speed|nat64|pin|load       device-test measurements, exit 0 only on a pass
       speed --url http://H/file [--seconds 60 --warmup 15 --phone-mbps X --min-mbps 3 --user-agent S]
+                                        asks the phone to download up to --phone-bytes (default 10000000) for at most
+                                        --phone-seconds (default 12) over cellular; --skip-selftest or --phone-mbps skips that
       load  --url http://H/file [--connections 300 --concurrency 100 --bytes 1048576 --bulk-url http://H/big --bulk-seconds 60 --min-mbps 50]
       nat64 [--targets 1.1.1.1:443,8.8.8.8:443 --strategies direct,pref64,gaiSynthesis,auto]
       pin | link [--count 20]           (all take --proxy PORT to use a running forwarder)

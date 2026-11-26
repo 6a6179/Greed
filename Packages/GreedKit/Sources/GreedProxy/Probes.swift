@@ -41,6 +41,23 @@ public struct SpeedResult: Codable, Sendable, Equatable {
     public var timeToFirstByteMilliseconds: Double
     public var interfaceName: String?
     public var error: String?
+    /// Set when the time limit ended a transfer that was still running. The rate is real, but it is not a full download.
+    /// Absent from a phone build that predates it.
+    public var truncated: Bool?
+
+    public init(
+        ok: Bool, bytes: Int, seconds: Double, bytesPerSecond: Double, timeToFirstByteMilliseconds: Double,
+        interfaceName: String? = nil, error: String? = nil, truncated: Bool? = nil
+    ) {
+        self.ok = ok
+        self.bytes = bytes
+        self.seconds = seconds
+        self.bytesPerSecond = bytesPerSecond
+        self.timeToFirstByteMilliseconds = timeToFirstByteMilliseconds
+        self.interfaceName = interfaceName
+        self.error = error
+        self.truncated = truncated
+    }
 }
 
 public struct NAT64Result: Codable, Sendable, Equatable {
@@ -75,20 +92,29 @@ public enum DiagnosticsProbes {
         )
     }
 
+    /// Downloads until the body ends, `byteLimit` bytes have arrived or `timeout` passes. Running out of time after the
+    /// body started is a good, `truncated` sample; only a failure to get a body at all is an error.
     public static func downloadSpeed(
         egress: EgressPolicy, cellularInterface: NWInterface? = nil,
-        endpoint: ProbeEndpoint = .download(), timeout: Double = 30
+        endpoint: ProbeEndpoint = .download(), timeout: Double = 30, byteLimit: Int = Int.max
     ) async -> SpeedResult {
         let r = await HTTPFetch.run(
             endpoint: endpoint, egress: egress, cellularInterface: cellularInterface,
-            timeout: timeout, byteLimit: Int.max, captureLimit: 0
+            timeout: timeout, byteLimit: byteLimit, captureLimit: 0
         )
         var error = r.error
+        var truncated = false
+        if error == "timeout", r.status == 200, r.bodyBytes > 0 {
+            error = nil
+            truncated = true
+        }
         if error == nil, r.status != 200 { error = "HTTP \(r.status ?? 0)" }
+        if error == nil, r.bodyBytes == 0 { error = "no data" }
         let seconds = max(r.bodySeconds, 0.001)
         return SpeedResult(
             ok: error == nil, bytes: r.bodyBytes, seconds: r.bodySeconds, bytesPerSecond: Double(r.bodyBytes) / seconds,
-            timeToFirstByteMilliseconds: r.firstByteSeconds * 1000, interfaceName: r.interfaceName, error: error
+            timeToFirstByteMilliseconds: r.firstByteSeconds * 1000, interfaceName: r.interfaceName, error: error,
+            truncated: truncated ? true : nil
         )
     }
 

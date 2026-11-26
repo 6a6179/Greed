@@ -8,7 +8,7 @@ enum TestSnapshot {
         state: PhoneState = .ready, usbmuxReachable: Bool = true, link: LinkKind = .usb, port: UInt16? = 47080,
         phase: String = "listening", needsDeviceChoice: Bool = false, chosenDeviceMissing: Bool = false,
         warnings: [LinkWarning] = [], lan: LanStatus = .disabled, detail: String? = nil, phone: StatusResponse? = nil,
-        phoneUDID: String? = nil, selectedUDID: String? = nil
+        phoneUDID: String? = nil, selectedUDID: String? = nil, usbSilent: Bool = false
     ) throws -> LinkSnapshot {
         let encoder = JSONEncoder()
         let lanObject = try JSONSerialization.jsonObject(with: encoder.encode(lan))
@@ -21,7 +21,7 @@ enum TestSnapshot {
         var object: [String: Any] = [
             "usbmuxReachable": usbmuxReachable, "devices": [], "needsDeviceChoice": needsDeviceChoice,
             "chosenDeviceMissing": chosenDeviceMissing, "state": state.rawValue, "forwarder": forwarder,
-            "link": link.rawValue, "lan": lanObject, "warnings": warningObjects,
+            "link": link.rawValue, "lan": lanObject, "warnings": warningObjects, "usbSilent": usbSilent,
         ]
         if let detail { object["detail"] = detail }
         if let phoneUDID { object["phoneUDID"] = phoneUDID }

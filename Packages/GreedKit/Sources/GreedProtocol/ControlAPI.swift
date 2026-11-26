@@ -50,6 +50,41 @@ public struct ControlRequest: Sendable, Equatable {
     public func resolve() -> ControlRouteMatch { ControlAPI.resolve(method: method, path: path) }
 }
 
+/// What `POST /selftest` may ask for, in its query: `speed=1&speedBytes=N&speedSeconds=S`. Every item is optional and a
+/// bare POST means no speed test, so an old Mac still gets today's behaviour and an old phone, which never reads the
+/// query, runs without one. Out-of-range numbers are clamped and unreadable ones fall back to the default, so a typo
+/// cannot break the self-test. The limits keep the whole self-test inside the phone's 60 s control deadline.
+public struct SelftestRequest: Sendable, Equatable {
+    public static let defaultSpeedBytes = 10_000_000
+    public static let speedBytesRange = 1_000_000...50_000_000
+    public static let defaultSpeedSeconds = 12
+    public static let speedSecondsRange = 3...20
+
+    public var speed: Bool
+    public var speedBytes: Int
+    public var speedSeconds: Int
+
+    public init(speed: Bool = false, speedBytes: Int = defaultSpeedBytes, speedSeconds: Int = defaultSpeedSeconds) {
+        self.speed = speed
+        self.speedBytes = min(max(speedBytes, Self.speedBytesRange.lowerBound), Self.speedBytesRange.upperBound)
+        self.speedSeconds = min(max(speedSeconds, Self.speedSecondsRange.lowerBound), Self.speedSecondsRange.upperBound)
+    }
+
+    public init(query: [String: String]) {
+        self.init(
+            speed: query["speed"] == "1",
+            speedBytes: query["speedBytes"].flatMap { Int($0) } ?? Self.defaultSpeedBytes,
+            speedSeconds: query["speedSeconds"].flatMap { Int($0) } ?? Self.defaultSpeedSeconds
+        )
+    }
+
+    /// The query string for the request, or nil when no speed test is wanted: the request is then byte for byte what
+    /// an older Mac sends.
+    public var queryString: String? {
+        speed ? "speed=1&speedBytes=\(speedBytes)&speedSeconds=\(speedSeconds)" : nil
+    }
+}
+
 public enum ControlRouteMatch: Sendable, Equatable {
     case route(ControlRoute)
     case notFound

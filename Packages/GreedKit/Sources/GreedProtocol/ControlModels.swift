@@ -219,11 +219,22 @@ public struct SessionCounts: Codable, Sendable, Equatable {
     public var active: Int
     public var total: UInt64
     public var refused: UInt64
+    /// Why connections were refused, keyed by `RefusalReason.rawValue`. Absent from a phone build that does not report
+    /// it, and while nothing has been refused. Plain strings, so a reason one side does not know still decodes.
+    public var refusedByReason: [String: UInt64]?
+    /// The `targetGuard` refusals by what the target was, keyed by `AddressClass.rawValue` or `TargetGuard.Reason.key`.
+    /// A closed set of words: never a host, an address or a port.
+    public var guardRefusedByClass: [String: UInt64]?
 
-    public init(active: Int, total: UInt64, refused: UInt64) {
+    public init(
+        active: Int, total: UInt64, refused: UInt64,
+        refusedByReason: [String: UInt64]? = nil, guardRefusedByClass: [String: UInt64]? = nil
+    ) {
         self.active = active
         self.total = total
         self.refused = refused
+        self.refusedByReason = refusedByReason
+        self.guardRefusedByClass = guardRefusedByClass
     }
 }
 

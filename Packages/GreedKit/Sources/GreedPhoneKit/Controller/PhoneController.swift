@@ -70,7 +70,14 @@ public final class PhoneController {
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
     @ObservationIgnored private var engineQueue: Task<Void, Never>?
-    @ObservationIgnored private var selftestTask: Task<SelftestReport, Never>?
+    private struct SelftestRun {
+        var id: Int
+        var task: Task<SelftestReport, Never>
+        var includesSpeed: Bool
+    }
+
+    @ObservationIgnored private var selftestRun: SelftestRun?
+    @ObservationIgnored private var selftestRuns = 0
     @ObservationIgnored private var engineWarnings: [String] = []
     @ObservationIgnored private var nextSuspensionID = 0
     @ObservationIgnored private var launched = false
@@ -130,10 +137,10 @@ public final class PhoneController {
         hooks.labConfigApplied = { [weak self] lab in
             Task { @MainActor in self?.adoptLabFromAPI(lab) }
         }
-        hooks.selftest = { [weak self] reply in
+        hooks.selftest = { [weak self] request, reply in
             Task { @MainActor in
                 guard let self else { return }
-                reply(await self.runSelftest())
+                reply(await self.runSelftest(options: SelftestOptions(request)))
             }
         }
         provider.setHooks(hooks)
@@ -354,22 +361,49 @@ public final class PhoneController {
 
     // MARK: Diagnostics
 
-    /// Runs the self-test, or joins one already running. The result is kept for the UI and for the log export.
+    /// Runs the self-test, or joins one already running. A run that skipped the speed test does not answer a request
+    /// for one: that request waits for it to finish and then runs its own. The result is kept for the UI and for the
+    /// log export.
     @discardableResult
-    public func runSelftest(options: SelftestOptions = SelftestOptions()) async -> SelftestReport {
-        if let running = selftestTask { return await running.value }
+    public func runSelftest(options requested: SelftestOptions = SelftestOptions()) async -> SelftestReport {
+        let queued = ContinuousClock.now
+        while let running = selftestRun {
+            let report = await running.task.value
+            finishSelftest(running.id, report)
+            if !requested.includeSpeed || running.includesSpeed { return report }
+        }
+        // Time spent behind another run is part of the caller's 60 s control deadline, so it comes off the speed leg.
+        var adjusted = requested
+        if adjusted.includeSpeed {
+            let waited = queued.duration(to: .now)
+            adjusted.speedSeconds = Self.speedSecondsLeft(adjusted.speedSeconds, waited: Double(waited.components.seconds) + Double(waited.components.attoseconds) / 1e18)
+        }
+        let options = adjusted
         isRunningSelftest = true
         let context = SelftestContext(egressPolicy: lab.egressPolicy, cellular: cellular, isSimulator: isSimulator)
         let collector = collector
         let task = Task { await collector.runSelftest(context: context, options: options) }
-        selftestTask = task
+        selftestRuns += 1
+        let id = selftestRuns
+        selftestRun = SelftestRun(id: id, task: task, includesSpeed: options.includeSpeed)
         let report = await task.value
-        selftestTask = nil
+        finishSelftest(id, report)
+        return report
+    }
+
+    /// The speed leg's length after `waited` seconds in the queue, never below the shortest the control API allows.
+    static func speedSecondsLeft(_ requested: Double, waited: Double) -> Double {
+        max(Double(SelftestRequest.speedSecondsRange.lowerBound), requested - waited)
+    }
+
+    /// Every caller waiting on a run calls this when it ends; only the first does anything.
+    private func finishSelftest(_ id: Int, _ report: SelftestReport) {
+        guard selftestRun?.id == id else { return }
+        selftestRun = nil
         isRunningSelftest = false
         lastSelftest = report
         provider.setLastSelftest(report)
         log.info("selftest", "finished", fields: ["seconds": String(format: "%.1f", report.durationSeconds), "violations": String(report.contexts.filter(\.violatesPin).count)])
-        return report
     }
 
     /// Writes the shareable log to a temporary file and returns it. It contains the public IP; show `LogExport.warning`.

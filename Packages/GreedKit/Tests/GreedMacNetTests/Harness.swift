@@ -18,6 +18,8 @@ struct Rig {
 
     let fakes: FakeBackendSet
     let service: HelperService
+    /// Every line the helper wrote to its log.
+    let lines = Guarded<[String]>([])
     var log: OperationLog { fakes.log }
 
     init(allowedUID: UInt32 = Rig.uid, idleExit: Double? = nil, pingTimeout: Double = 60, primaryService: Bool = true, enginePath: String = "/Library/PrivilegedHelperTools/app.greed.greed-tun") {
@@ -26,9 +28,10 @@ struct Rig {
         let counter = Guarded<Int>(0)
         let identity = HelperIdentity(bootID: "BOOT-A", pid: Rig.helperPID, makeServiceID: { counter.with { $0 += 1; return "SVC-T\($0)" } })
         self.fakes = fakes
+        let lines = self.lines
         service = HelperService(
             config: HelperConfig(allowedUID: allowedUID, pingTimeout: pingTimeout, idleExit: idleExit, enginePath: enginePath),
-            backends: fakes.backends, identity: identity, log: { _ in })
+            backends: fakes.backends, identity: identity, log: { line in lines.with { $0.append(line) } })
     }
 
     @discardableResult

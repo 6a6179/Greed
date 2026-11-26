@@ -58,6 +58,24 @@ struct DiagnosticsTests {
         #expect(!report.notes.isEmpty)
     }
 
+    @Test func speedLegHonoursTheRequestedBytes() async throws {
+        let origin = try await LocalOrigin.start(.http)
+        defer { origin.stop() }
+        let context = SelftestContext(egressPolicy: .systemDefault, cellular: .unknown, isSimulator: true)
+        let options = SelftestOptions(includeSpeed: true, probeTimeout: 5, speedBytes: 100_000, speedSeconds: 10)
+        let report = await collector(port: origin.port).runSelftest(context: context, options: options)
+        let speed = try #require(report.speed)
+        #expect(speed.ok && speed.bytes >= 100_000 && speed.bytes < 200_000, "stopped near the cap, not at the 200000 the origin offers")
+        #expect(report.notes.contains { $0.hasPrefix("Speed test moved") })
+    }
+
+    @Test func theRequestMapsToOptions() {
+        let o = SelftestOptions(SelftestRequest(speed: true, speedBytes: 5_000_000, speedSeconds: 8))
+        #expect(o.includeSpeed && o.speedBytes == 5_000_000 && o.speedSeconds == 8)
+        #expect(!SelftestOptions(SelftestRequest()).includeSpeed)
+        #expect(SelftestOptions().speedBytes == 25_000_000, "the phone screen keeps its larger test")
+    }
+
     @Test func speedTestIsOptIn() async throws {
         let origin = try await LocalOrigin.start(.http)
         defer { origin.stop() }

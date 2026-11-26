@@ -218,6 +218,20 @@ extension LinkTests {
             #expect(try await client.pair().apiVersion == Wire.apiVersion)
         }
 
+        @Test func theSpeedQueryIsSentOnlyWhenAsked() async throws {
+            let rig = try await Rig.make()
+            defer { Task { await rig.stop() } }
+            let client = PhoneClient(dialer: rig.dialer())
+            _ = try await client.selftest()
+            _ = try await client.selftest(speed: SelftestRequest(speed: true, speedBytes: 4_000_000, speedSeconds: 7))
+            #expect(rig.phone.provider.recordedSelftestRequests == [SelftestRequest(), SelftestRequest(speed: true, speedBytes: 4_000_000, speedSeconds: 7)])
+        }
+
+        @Test func aBareClientRequestCarriesNoQuery() {
+            #expect(SelftestRequest(speed: false, speedBytes: 4_000_000).queryString == nil)
+            #expect(SelftestRequest(speed: true).queryString == "speed=1&speedBytes=10000000&speedSeconds=12")
+        }
+
         @Test func labModeOffRefusesConfigChanges() async throws {
             var options = FakePhone.Options()
             options.labMode = false
@@ -258,5 +272,28 @@ extension LinkTests {
             rig.mux.faults.connectResult = 3
             await #expect(throws: PhoneClientError.dial(.connectionRefused)) { _ = try await client.ping() }
         }
+    }
+}
+
+@Suite("Phone speed reading")
+struct PhoneSpeedReadingTests {
+    private func reading(_ json: String) -> PhoneSpeedReading { PhoneSpeedReading(selftestBody: Array(json.utf8)) }
+
+    @Test func aGoodSpeedObjectGivesMbit() {
+        let r = reading(#"{"speed":{"ok":true,"bytes":10000000,"seconds":4,"bytesPerSecond":2500000,"interfaceName":"pdp_ip0"}}"#)
+        #expect(r == .measured(mbps: 20, bytes: 10_000_000, seconds: 4, interface: "pdp_ip0", truncated: false))
+        let cut = reading(#"{"speed":{"ok":true,"bytes":5000000,"seconds":12,"bytesPerSecond":500000,"truncated":true}}"#)
+        #expect(cut == .measured(mbps: 4, bytes: 5_000_000, seconds: 12, interface: nil, truncated: true))
+    }
+
+    @Test func aFailedOrEmptyLegNeverBecomesANumber() {
+        #expect(reading(#"{"speed":{"ok":false,"bytes":3000,"seconds":30,"bytesPerSecond":100,"error":"timeout"}}"#) == .failed("timeout"))
+        #expect(reading(#"{"speed":{"ok":true,"bytes":0,"seconds":1,"bytesPerSecond":0}}"#) == .failed("no data"))
+    }
+
+    @Test func noSpeedObjectMeansAnOlderPhoneOrASkippedLeg() {
+        #expect(reading(#"{"contexts":[],"notes":[]}"#) == .absent)
+        #expect(reading(#"{"fake":true,"someMbps":50}"#) == .absent, "key names elsewhere in the body are not a speed")
+        #expect(reading("not json") == .unreadable)
     }
 }

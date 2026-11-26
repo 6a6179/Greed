@@ -100,6 +100,13 @@ struct DiagnosticsView: View {
         row("App state", "\(phone.appState.rawValue), up \(Format.duration(phone.uptimeSeconds))")
         row("Listener", "\(phone.listener.state.rawValue), \(phone.listener.bindStrategy.rawValue), \(phone.listener.restarts) restarts")
         row("Sessions", "\(phone.sessions.active) active, \(phone.sessions.total) total, \(phone.sessions.refused) refused")
+        if phone.sessions.refused > 0 {
+            if RefusalSummary.isReported(phone.sessions) {
+                ForEach(RefusalSummary.lines(phone.sessions), id: \.text) { row("  Refused", $0.rendered) }
+            } else {
+                row("  Refused", RefusalSummary.notReportedNote)
+            }
+        }
         row("Traffic", "up \(Format.bytes(phone.bytesUp)), down \(Format.bytes(phone.bytesDown))")
         row("Egress policy", phone.egressPolicy.rawValue)
         row("Cellular", "\(phone.cellular.status.rawValue)\(phone.cellular.interfaceName.map { " on \($0)" } ?? "")\(phone.cellular.unsatisfiedReason.map { " (\($0))" } ?? "")")

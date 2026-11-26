@@ -128,6 +128,12 @@ final class LanState {
         }
     }
 
+    /// Re-reads the store and says whether a pairing is there.
+    func hasPairing() -> Bool {
+        loadPairing()
+        return pairing != nil
+    }
+
     func notePhone(_ status: StatusResponse?) { phoneLanAccess = status?.lanAccess }
 
     func needsRefresh(now: Double, status: StatusResponse) -> Bool {

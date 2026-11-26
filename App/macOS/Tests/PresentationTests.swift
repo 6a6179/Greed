@@ -34,6 +34,29 @@ import Testing
         #expect(p.headline == "Ready: iPhone (LAN)")
     }
 
+    @Test func aSilentPhoneIsNotCalledAsleep() throws {
+        let p = Self.make(.direct, try TestSnapshot.make(state: .phoneSuspended))
+        #expect(p.glyph == .problem)
+        #expect(p.headline == "The iPhone is not answering")
+        #expect(!p.headline.lowercased().contains("asleep"))
+        #expect(p.fix?.contains("locked") == true)
+        #expect(p.fix?.contains("suspended") == true)
+    }
+
+    @Test func aFailedProbeShowsItsDetailUnderTheNeutralHeadline() throws {
+        let p = Self.make(.direct, try TestSnapshot.make(state: .phoneSuspended, detail: "HTTP 500"))
+        #expect(p.headline == "The iPhone is not answering")
+        #expect(p.fix?.contains("HTTP 500") == true)
+    }
+
+    @Test func readyOverLanWithASilentCableSaysSoInANote() throws {
+        let p = Self.make(.direct, try TestSnapshot.make(link: .lan, usbSilent: true))
+        #expect(p.glyph == .ready)
+        #expect(p.headline == "Ready: iPhone (LAN)")
+        #expect(p.notes.contains { $0.contains("USB cable is attached") && $0.contains("Using the LAN") })
+        #expect(Self.make(.direct, try TestSnapshot.make(link: .lan)).notes.isEmpty)
+    }
+
     @Test func systemProxyReadyAndBlocked() throws {
         let ready = Self.make(.systemProxy, try TestSnapshot.make())
         #expect(ready.headline == "System proxy on: iPhone (USB)")

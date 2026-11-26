@@ -113,7 +113,7 @@ struct ExportAndProviderTests {
         let (provider, _, _) = makeProvider()
         var hooks = PhoneControlProvider.Hooks()
         let report = makeReport()
-        hooks.selftest = { reply in reply(report) }
+        hooks.selftest = { _, reply in reply(report) }
         provider.setHooks(hooks)
         let got = Mutex<ControlResponse?>(nil)
         provider.runSelftest { r in got.withLock { $0 = r } }
@@ -121,6 +121,22 @@ struct ExportAndProviderTests {
         #expect(response.status == 200)
         #expect(try GreedJSON.decode(SelftestReport.self, from: response.body) == report)
         #expect(provider.lastSelftest == report)
+    }
+
+    @Test func selftestHookReceivesTheRequestAndABarePostMeansNoSpeed() {
+        let (provider, _, _) = makeProvider()
+        let seen = Mutex<[SelftestRequest]>([])
+        var hooks = PhoneControlProvider.Hooks()
+        let report = makeReport()
+        hooks.selftest = { request, reply in
+            seen.withLock { $0.append(request) }
+            reply(report)
+        }
+        provider.setHooks(hooks)
+        let asked = SelftestRequest(speed: true, speedBytes: 3_000_000, speedSeconds: 6)
+        provider.runSelftest(request: asked) { _ in }
+        provider.runSelftest { _ in }
+        #expect(seen.withLock { $0 } == [asked, SelftestRequest()])
     }
 
     /// The engine hands the provider to a router that calls it from its own queue; the real thing must be callable

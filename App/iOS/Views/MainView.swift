@@ -32,6 +32,7 @@ struct MainView: View {
                     LabeledContent("Sessions", value: "\(phone.sessions.active) active, \(phone.sessions.total) total")
                     if phone.sessions.refused > 0 {
                         LabeledContent("Refused", value: "\(phone.sessions.refused)")
+                        Text("Diagnostics shows why.").font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 Section {

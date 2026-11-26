@@ -80,7 +80,7 @@ public struct ControlRouter: Sendable {
             reply(Self.json(provider.survey()))
 
         case .selftest:
-            provider.runSelftest { response in
+            provider.runSelftest(request: SelftestRequest(query: request.query)) { response in
                 reply(Replies.http(
                     status: response.status,
                     headers: [HTTPHeader(name: "Content-Type", value: response.contentType), HTTPHeader(name: "Cache-Control", value: "no-store")],

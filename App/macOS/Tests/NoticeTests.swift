@@ -14,6 +14,12 @@ import Testing
         #expect(NoticeFactory.reasonText(.pingTimeout).contains("60"))
     }
 
+    @Test func theLogLineCarriesTheReasonOnOneLine() {
+        let notice = Notice(id: "mode-failed", severity: .error, title: "Full tunnel did not start", body: "DNS readiness: no answer\nsecond line", actions: [])
+        let line = NoticeFactory.logLine(for: notice)
+        #expect(line == "notice mode-failed: Full tunnel did not start: DNS readiness: no answer second line")
+    }
+
     @Test func automaticRestoresAreWarnings() {
         let auto = NoticeFactory.restoredByHelper(Self.record(.pingTimeout), mode: .systemProxy)
         #expect(auto.severity == .warning)

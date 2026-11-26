@@ -97,6 +97,17 @@ public struct TargetGuard: Sendable, Equatable {
     public enum Reason: Sendable, Equatable {
         case addressClass(AddressClass)
         case localName
+        /// The connection reported no remote endpoint to check, so it was refused unchecked.
+        case noRemoteAddress
+
+        /// A closed set of words for counting refusals: an address class name, never a host or an address.
+        public var key: String {
+            switch self {
+            case .addressClass(let cls): cls.rawValue
+            case .localName: "localName"
+            case .noRemoteAddress: "noRemoteAddress"
+            }
+        }
     }
 
     public enum Verdict: Sendable, Equatable {

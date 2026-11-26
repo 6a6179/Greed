@@ -38,6 +38,13 @@ struct Notice: Identifiable, Equatable, Sendable {
 }
 
 enum NoticeFactory {
+    /// What goes to the unified log for an error or warning notice, on one line. Notice text is written by Greed or by
+    /// the helper (step names, interface and program names) and never contains an address the user browsed.
+    static func logLine(for notice: Notice) -> String {
+        let flat = [notice.title, notice.body].map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }
+        return "notice \(notice.id): \(flat[0]): \(flat[1])"
+    }
+
     // MARK: Helper-initiated restores
 
     /// The helper put the Mac's network back on its own. Says why and what it did, in plain words.

@@ -182,6 +182,39 @@ struct PhoneControllerTests {
         c.stop()
     }
 
+    @Test func theAPIAsksForSpeedOnlyWhenTheQueryDoes() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.launchApp()
+        c.start()
+        guard await waitUntil("listener", { c.listener.port != nil && c.listener.state == .ready }) else { return }
+        let port = try #require(c.listener.port)
+
+        let plain = await request(port, "POST", "/greed/v1/selftest")
+        #expect(try GreedJSON.decode(SelftestReport.self, from: plain.body).speed == nil)
+
+        let asked = await request(port, "POST", "/greed/v1/selftest?speed=1&speedBytes=1000000&speedSeconds=5")
+        #expect(asked.status == 200)
+        let report = try GreedJSON.decode(SelftestReport.self, from: asked.body)
+        #expect(report.speed?.ok == true, "the rig's speed endpoint is a loopback origin")
+        c.stop()
+    }
+
+    @Test func aSpeedRequestWaitsForARunningNoSpeedSelftestThenRunsItsOwn() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        async let first = c.runSelftest()
+        await Task.yield()
+        async let second = c.runSelftest(options: SelftestOptions(includeSpeed: true, speedBytes: 1_000_000, speedSeconds: 5))
+        let (a, b) = await (first, second)
+        #expect(a.speed == nil)
+        #expect(b.speed != nil)
+        #expect(c.lastSelftest?.speed != nil)
+        #expect(!c.isRunningSelftest)
+    }
+
     @Test func restartAfterStopWorksAndWipeResetsIdentity() async throws {
         let rig = try await makeRig()
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }

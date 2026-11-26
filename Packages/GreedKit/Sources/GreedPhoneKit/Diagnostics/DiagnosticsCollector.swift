@@ -128,9 +128,12 @@ public struct DiagnosticsCollector: Sendable {
         let nat64 = await DiagnosticsProbes.nat64(interfaceIndex: cellularInterface.map { UInt32($0.index) })
         var speed: SpeedResult?
         if options.includeSpeed {
-            speed = await DiagnosticsProbes.downloadSpeed(
-                egress: context.egressPolicy, cellularInterface: cellularInterface, endpoint: endpoints.speed, timeout: 30
+            let result = await DiagnosticsProbes.downloadSpeed(
+                egress: context.egressPolicy, cellularInterface: cellularInterface,
+                endpoint: endpoints.speed ?? .download(bytes: options.speedBytes), timeout: options.speedSeconds, byteLimit: options.speedBytes
             )
+            speed = result
+            notes.append("Speed test moved \(result.bytes) bytes in \(String(format: "%.1f", result.seconds)) s over \(result.interfaceName ?? "an unknown interface")\(result.truncated == true ? ", stopped at the time limit" : "").")
         }
 
         let defaultIP = contexts.first { $0.name == "defaultRoute" }?.result?.address

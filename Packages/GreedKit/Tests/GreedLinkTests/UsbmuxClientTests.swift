@@ -51,12 +51,14 @@ extension LinkTests {
 
         @Test func slowListTimesOut() async throws {
             let mux = FakeUsbmuxd()
-            mux.faults.listDelay = 2
+            mux.faults.listDelay = 6
             try mux.start()
             defer { mux.stop() }
             let started = Date()
             await #expect(throws: UsbmuxError.timeout) { _ = try await UsbmuxClient(socketPath: mux.socketPath).listDevices(timeout: 0.3) }
-            #expect(Date().timeIntervalSince(started) < 1.5)
+            // The point is that it gave up before the list arrived. On a busy machine the 0.3 s timer has fired more than a
+            // second late, so the bound is the list delay, with room, and not the timeout.
+            #expect(Date().timeIntervalSince(started) < 5)
         }
 
         @Test func connectOpensARawStreamToTheMappedPort() async throws {

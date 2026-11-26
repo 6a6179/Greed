@@ -166,7 +166,7 @@ public final class TunnelController: @unchecked Sendable {
             }
             let conflicts = detector.detect(ourInterface: utun.name)
             guard verification.ok else {
-                teardown(flush: true)
+                teardown(flush: true, cause: "verification failed")
                 throw TunnelFailure(
                     HelperProtocolError(.verifyFailed, verifyMessage(verification, conflicts)), conflicts: conflicts.isEmpty ? nil : conflicts, verification: verification)
             }
@@ -175,23 +175,23 @@ public final class TunnelController: @unchecked Sendable {
         } catch let failure as TunnelFailure {
             throw failure
         } catch {
-            teardown(flush: true)
             let wrapped = error as? HelperProtocolError ?? HelperProtocolError(.backendFailure, "\(error)")
+            teardown(flush: true, cause: "step failed: \(wrapped.code.rawValue)")
             throw TunnelFailure(wrapped)
         }
     }
 
     /// Reverse of `up`. Returns whether there was a tunnel.
     @discardableResult
-    public func down() -> Bool {
+    public func down(cause: String = "requested") -> Bool {
         guard active != nil else { return false }
-        teardown(flush: true)
+        teardown(flush: true, cause: cause)
         return true
     }
 
     /// Keys first, so the system picks its real network again; then the engine, which takes the interface and its
     /// routes with it; then the caches.
-    private func teardown(flush: Bool) {
+    private func teardown(flush: Bool, cause: String) {
         guard let state = active else { return }
         active = nil
         for key in state.keysAdded.reversed() {
@@ -200,7 +200,7 @@ public final class TunnelController: @unchecked Sendable {
         state.engine?.terminate()
         if let utun = state.utun { backends.utun.close(utun) }
         if flush { flushCaches() }
-        log("tunnel down")
+        log("tunnel down (\(cause))")
     }
 
     private func flushCaches() {

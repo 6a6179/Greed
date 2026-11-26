@@ -11,8 +11,8 @@ public final class PhoneControlProvider: ControlProvider {
     public struct Hooks: Sendable {
         /// The router already applied the config to the engine; persist it and re-arm the keepalive layers.
         public var labConfigApplied: @Sendable (LabConfig) -> Void = { _ in }
-        /// Runs a self-test and calls back exactly once. Nil means the phone cannot run one.
-        public var selftest: (@Sendable (@escaping @Sendable (SelftestReport) -> Void) -> Void)?
+        /// Runs a self-test as asked and calls back exactly once. Nil means the phone cannot run one.
+        public var selftest: (@Sendable (SelftestRequest, @escaping @Sendable (SelftestReport) -> Void) -> Void)?
 
         public init() {}
     }
@@ -77,11 +77,15 @@ public final class PhoneControlProvider: ControlProvider {
     public func survey() -> SurveyResponse { InterfaceInventory.survey() }
 
     public func runSelftest(reply: @escaping @Sendable (ControlResponse) -> Void) {
+        runSelftest(request: SelftestRequest(), reply: reply)
+    }
+
+    public func runSelftest(request: SelftestRequest, reply: @escaping @Sendable (ControlResponse) -> Void) {
         guard let run = state.withLock({ $0.hooks.selftest }) else {
             reply(ControlResponse(status: 501, body: (try? GreedJSON.encode(ErrorResponse(error: "selftest unavailable"))) ?? []))
             return
         }
-        run { [weak self] report in
+        run(request) { [weak self] report in
             self?.setLastSelftest(report)
             if let body = try? GreedJSON.encode(report) {
                 reply(ControlResponse(body: body))

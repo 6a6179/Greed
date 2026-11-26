@@ -52,6 +52,43 @@ extension ProxyTests {
             #expect(snap.refusedByReason["targetGuard"] == UInt64(v4.count + v6.count + 3))
         }
 
+        @Test func targetGuardRefusalsAreCountedByAddressClass() async throws {
+            let h = try await makeHarness()
+            defer { Task { await h.stop() } }
+            let targets: [SocksTarget] = [
+                .ipv4([127, 0, 0, 1]), .ipv4([10, 1, 2, 3]), .ipv4([192, 168, 1, 1]), .ipv4([169, 254, 1, 1]), .ipv4([224, 0, 0, 1]),
+                .ipv4([198, 18, 0, 1]),
+                .ipv6([UInt8](repeating: 0, count: 10) + [0xff, 0xff, 10, 0, 0, 1]),   // ::ffff:10.0.0.1
+                .domain("printer.local"),
+            ]
+            for t in targets { _ = try await socksReply(h, t) }
+            let snap = await h.snapshot()
+            let expected: [String: UInt64] = ["loopback": 1, "privateUse": 3, "linkLocal": 1, "multicast": 1, "benchmarking": 1, "localName": 1]
+            #expect(snap.sessions.guardRefusedByClass == expected)
+            #expect(snap.sessions.guardRefusedByClass?.values.reduce(0, +) == snap.refusedByReason["targetGuard"])
+            // Only closed words ever reach the counts: no host, address or port.
+            let allowed = Set(AddressClass.allCases.map(\.rawValue)).union(["localName", "noRemoteAddress"])
+            let seen = Set((snap.sessions.guardRefusedByClass ?? [:]).keys)
+            #expect(seen.isSubset(of: allowed))
+        }
+
+        @Test func snapshotSessionsCarryTheReasonBreakdown() async throws {
+            var limits = ProxyLimits.fast
+            limits.handshakeDeadline = 0.3
+            let h = try await makeHarness(limits: limits)
+            defer { Task { await h.stop() } }
+            #expect(await h.snapshot().sessions.refusedByReason == nil, "nothing refused: not sent")
+            let c = try await RawClient.connect(port: h.port)
+            defer { c.close() }
+            try await c.send([5])
+            _ = await c.readAll(timeout: 5)
+            _ = try await socksReply(h, .ipv4([127, 0, 0, 1]))
+            let snap = await h.snapshot()
+            #expect(snap.sessions.refusedByReason == snap.refusedByReason)
+            #expect(snap.sessions.refusedByReason == ["handshakeTimeout": 1, "targetGuard": 1])
+            #expect(snap.sessions.refusedByReason?.values.reduce(0, +) == snap.sessions.refused)
+        }
+
         @Test func guardRefusesHttpConnectWith403() async throws {
             let h = try await makeHarness()
             defer { Task { await h.stop() } }
@@ -81,6 +118,7 @@ extension ProxyTests {
             #expect(origin.counters.bytesReceived == 0, "no payload byte may reach a refused endpoint")
             let snap = await h.snapshot()
             #expect(snap.refusedByReason["targetGuard"] == 1)
+            #expect(snap.sessions.guardRefusedByClass == ["loopback": 1], "the post-connect check counts the class it resolved to")
         }
 
         @Test func guardCanBeDisabledOnlyThroughSecurityConfig() async throws {
@@ -211,6 +249,26 @@ extension ProxyTests {
             held.forEach { $0.close() }
             snap = await h.eventually { $0.sessions.active == 0 }
             #expect(snap.sessions.active == 0)
+        }
+
+        @Test func anOverCapacityConnectionIsCountedOnce() async throws {
+            var limits = ProxyLimits.fast
+            limits.handshakingCap = 1
+            limits.handshakeDeadline = 30
+            limits.lanAuthDeadline = 0.3
+            let h = try await makeHarness(limits: limits)
+            defer { Task { await h.stop() } }
+            let held = try await RawClient.connect(port: h.port)   // fills the one handshake slot
+            defer { held.close() }
+            try await held.send([5])
+            _ = await h.eventually { $0.sessions.active == 1 }
+            let over = try await RawClient.connect(port: h.port)
+            defer { over.close() }
+            // Cut off at the short deadline: it was already counted when it arrived.
+            let r = await over.readAll(timeout: 5)
+            #expect(r.end != .timeout)
+            let snap = await h.snapshot()
+            #expect(snap.refusedByReason == ["overCapacity": 1])
         }
 
         @Test func handshakeDeadlineClosesSilentConnections() async throws {

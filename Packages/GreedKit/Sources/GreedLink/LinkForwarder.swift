@@ -43,6 +43,8 @@ public final class LinkForwarder: @unchecked Sendable {
         var client: NWConnection
         var dial: Task<Void, Never>?
         var relay: Relay?
+        /// Accepted before the link decision: waiting, not dialled yet.
+        var held = false
     }
 
     private let queue = DispatchQueue(label: "app.greed.link-forwarder")
@@ -56,6 +58,9 @@ public final class LinkForwarder: @unchecked Sendable {
     private var port: UInt16?
     private var lastError: String?
     private var fastReject = false
+    /// No decision has been made yet about whether the link can serve, so clients are held instead of dialled.
+    private var undecided: Bool
+    private var holdEpoch = 0
     private var sessions: [Int: Session] = [:]
     private var nextID = 0
     private var total: UInt64 = 0
@@ -74,8 +79,13 @@ public final class LinkForwarder: @unchecked Sendable {
     /// How long a running listener may sit in `waiting` (Network.framework may recover from a network flap) before it
     /// counts as failed.
     var waitGrace: Double = 15
+    /// The longest a client is held for a link decision that does not come; it is then dialled with the route as it stands.
+    var holdLimit: Double = 5
 
-    public init(dialer: PhoneDialer, maxSessions: Int = 512) {
+    /// With `startUndecided`, clients that arrive before `setFastReject` is first called are held, not dialled: the route
+    /// to the phone may not be known yet, and a dial with no route would close an already accepted connection.
+    public init(dialer: PhoneDialer, maxSessions: Int = 512, startUndecided: Bool = false) {
+        self.undecided = startUndecided
         self.dialer = Mutex(dialer)
         self.requestedMaxSessions = maxSessions
         self.maxSessions = maxSessions
@@ -210,7 +220,21 @@ public final class LinkForwarder: @unchecked Sendable {
 
     /// While on, new clients are reset at once. The supervisor turns it on when the phone is not serving, so a browser
     /// gets an immediate failure instead of hanging for a dial timeout.
-    public func setFastReject(_ on: Bool) { queue.sync { fastReject = on } }
+    ///
+    /// The first call is also the link decision: clients held until then are reset (on) or dialled (off).
+    public func setFastReject(_ on: Bool) {
+        queue.sync {
+            if undecided { release(fastReject: on) } else { fastReject = on }
+        }
+    }
+
+    /// Holds new clients again until the next `setFastReject`.
+    public func holdUntilDecided() {
+        queue.sync {
+            undecided = true
+            holdEpoch &+= 1
+        }
+    }
 
     public func replaceDialer(_ new: PhoneDialer) { dialer.withLock { $0 = new } }
 
@@ -244,7 +268,7 @@ public final class LinkForwarder: @unchecked Sendable {
         }
         let id = nextID
         nextID += 1
-        sessions[id] = Session(client: client)
+        sessions[id] = Session(client: client, held: undecided)
         // Until the relay takes over, only a dead client matters: its death abandons the dial.
         client.stateUpdateHandler = { [self] state in
             switch state {
@@ -254,6 +278,14 @@ public final class LinkForwarder: @unchecked Sendable {
                 break
             }
         }
+        if undecided {
+            armHoldTimer()
+        } else {
+            startDial(id: id)
+        }
+    }
+
+    private func startDial(id: Int) {
         let dial = dialer.withLock { $0 }
         let task = Task { [self] in
             do {
@@ -264,6 +296,34 @@ public final class LinkForwarder: @unchecked Sendable {
             }
         }
         sessions[id]?.dial = task
+    }
+
+    /// Ends the hold: held clients are reset when the link cannot serve, dialled when it can.
+    private func release(fastReject reject: Bool) {
+        dispatchPrecondition(condition: .onQueue(queue))
+        undecided = false
+        holdEpoch &+= 1
+        fastReject = reject
+        for (id, session) in sessions where session.held {
+            if reject {
+                rejected &+= 1
+                session.client.stateUpdateHandler = nil
+                session.client.forceCancel()
+                sessions[id] = nil
+            } else {
+                sessions[id]?.held = false
+                startDial(id: id)
+            }
+        }
+    }
+
+    /// A hold that outlives its decision would hang browsers, so it ends on its own.
+    private func armHoldTimer() {
+        let epoch = holdEpoch
+        queue.asyncAfter(deadline: .now() + holdLimit) { [self] in
+            guard undecided, holdEpoch == epoch else { return }
+            release(fastReject: fastReject)
+        }
     }
 
     private func attach(id: Int, upstream: NWConnection) {

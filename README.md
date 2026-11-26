@@ -5,7 +5,7 @@ Greed is a proxy server that runs on an iPhone, plus a Mac menu bar app that for
 Two parts:
 
 - **iOS app** (`App/iOS`): a SOCKS4/4a/5 and HTTP proxy on port 41080 (SOCKS5 CONNECT, HTTP CONNECT, plain HTTP, and a small JSON control API under `/greed/v1/`), with keepalive layers so iOS keeps it running in the background.
-- **Mac app** (`App/macOS`): a menu bar app that listens on `127.0.0.1:47080` and relays to the phone through `usbmuxd`, or, as a fallback when the cable is out, over a token-authenticated LAN leg (the phone refuses it until you turn LAN access on in its Security tab). It has four modes:
+- **Mac app** (`App/macOS`): a menu bar app that listens on `127.0.0.1:47080` and relays to the phone through `usbmuxd`, or, as a fallback when the cable is out or attached but not answering (a locked phone may pass nothing over USB), over a token-authenticated LAN leg (the phone refuses it until you turn LAN access on in its Security tab). It has four modes:
   - **Off.**
   - **Direct (SOCKS proxy):** only the listener. No admin rights, no system changes. Point a browser or `ALL_PROXY=socks5h://127.0.0.1:47080` at it.
   - **System proxy:** sets the HTTP, HTTPS and SOCKS proxy of the network services that are enabled when you turn it on. A service that appears later (a USB Ethernet adapter, a new Wi-Fi service) is not covered and goes out direct.
