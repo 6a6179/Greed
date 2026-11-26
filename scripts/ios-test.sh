@@ -6,7 +6,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
 
-DEST="${IOS_TEST_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
+# Env: GREED_SIM_DEVICE (default "iPhone 17 Pro"), or IOS_TEST_DESTINATION for a whole xcodebuild destination.
+if [ -n "${IOS_TEST_DESTINATION:-}" ]; then
+  DEST="$IOS_TEST_DESTINATION"
+else
+  NAME="${GREED_SIM_DEVICE:-iPhone 17 Pro}"
+  UDID="$(simulator_udid "$NAME")"
+  [ -n "$UDID" ] || die "no available simulator named '$NAME' (set GREED_SIM_DEVICE or IOS_TEST_DESTINATION)"
+  DEST="platform=iOS Simulator,id=$UDID"
+fi
 SCHEME_DIR="Packages/GreedKit/.swiftpm/xcode/xcshareddata/xcschemes"
 mkdir -p "$SCHEME_DIR"
 REF='<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="GreedPhoneKitTests" BuildableName="GreedPhoneKitTests" BlueprintName="GreedPhoneKitTests" ReferencedContainer="container:"></BuildableReference>'

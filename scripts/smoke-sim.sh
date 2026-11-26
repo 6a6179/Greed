@@ -55,8 +55,7 @@ if [ -n "${GREED_SIM_UDID:-}" ]; then
   UDID="$GREED_SIM_UDID"
 else
   NAME="${GREED_SIM_DEVICE:-iPhone 17 Pro}"
-  LISTING="$(xcrun simctl list devices available)"
-  UDID="$(echo "$LISTING" | grep -F "    $NAME (" | grep -Eo '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | tail -n 1 || true)"
+  UDID="$(simulator_udid "$NAME")"
   [ -n "$UDID" ] || die "no available simulator named '$NAME' (set GREED_SIM_DEVICE or GREED_SIM_UDID)"
 fi
 say "simulator $UDID"

@@ -47,5 +47,14 @@ xcb() {
   fi
 }
 
+# Print the UDID of an available simulator with exactly this name, or nothing. With several, the last listed, which is
+# the newest runtime. The scripts pass xcodebuild this id: given only a name, xcodebuild on a hosted runner found no
+# simulators at all, while asking simctl first and passing the id worked.
+simulator_udid() {
+  local listing
+  listing="$(xcrun simctl list devices available)"
+  echo "$listing" | grep -F "    $1 (" | grep -Eo '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | tail -n 1 || true
+}
+
 # Print one key of an Info.plist (binary or XML) to stdout; fails if the key is absent.
 plist_get() { /usr/libexec/PlistBuddy -c "Print :$2" "$1"; }
