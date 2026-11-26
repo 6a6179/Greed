@@ -131,7 +131,9 @@ extension MacNetTests {
             defer { rig.cleanup() }
             // The script says "ready" on fd 3 once the trap is installed. Without that, a loaded machine can deliver
             // SIGTERM before the shell reaches the trap, and the engine dies at once instead of being stuck.
-            let path = try rig.script("engine", "trap '' TERM\necho ready >&3\nwhile true; do sleep 1; done")
+            // It gives up by itself after a minute and closes its output: if the test process dies first, nothing is
+            // left to kill it, and an immortal child holding the run's stdout would hang whatever reads that pipe.
+            let path = try rig.script("engine", "trap '' TERM\nexec >/dev/null 2>&1\necho ready >&3\nn=0\nwhile [ $n -lt 60 ]; do sleep 1; n=$((n+1)); done")
             let (mine, theirs) = try socketPair()
             defer { close(mine) }
             let status = Guarded<Int32?>(nil)

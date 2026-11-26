@@ -9,6 +9,8 @@ public struct ProxyLimits: Sendable, Equatable {
     public var refusingCap = 64
     public var handshakeDeadline = Wire.Limits.handshakeDeadline
     public var connectTimeout = Wire.Limits.connectTimeout
+    /// The system's own NAT64 synthesis (getaddrinfo) has no timer of its own; after this long the literal is dialled.
+    public var synthesisTimeout: Double = 3
     public var lanAuthDeadline = Wire.Limits.lanAuthDeadline
     /// A control handler that never replies (a stuck selftest) is cut off after this long.
     public var controlDeadline: Double = 60

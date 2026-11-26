@@ -331,6 +331,93 @@ extension LinkTests {
             #expect(n >= 6 && n <= 11, "expected about ten pings in a second at a 0.1 s interval, saw \(n)")
         }
 
+        // MARK: connectionLost is for losses nobody asked for
+
+        private static let offState = HelperState(mode: .off, journal: JournalStatus(present: false, serviceCount: 0))
+        private static let hello = HelperResult(helperVersion: HelperProtocolInfo.version, protocolMajor: 1, compatible: true, state: offState)
+
+        @Test func aFailedHelloIsNotAlsoReportedAsALostConnection() async throws {
+            let daemon = try DryRunDaemon()
+            defer { daemon.stop() }
+            let first = HelperClient(socketPath: daemon.socket)
+            defer { first.close() }
+            _ = try await first.connect()
+            let second = HelperClient(socketPath: daemon.socket)
+            let (events, task) = collect(second)
+            defer { task.cancel(); second.close() }
+            await #expect(throws: HelperClientError.self) { _ = try await second.connect() }
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(await events.events.allSatisfy { if case .connectionLost = $0 { false } else { true } })
+        }
+
+        @Test func aHelloTheHelperNeverAnswersIsNotAlsoReportedAsALostConnection() async throws {
+            let server = try ScriptedHelper { _, _ in Self.hello }
+            server.dropOn = .hello
+            defer { server.stop() }
+            let client = HelperClient(socketPath: server.path, pingInterval: nil)
+            let (events, task) = collect(client)
+            defer { task.cancel(); client.close() }
+            await #expect(throws: HelperClientError.self) { _ = try await client.connect() }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(await events.events.allSatisfy { if case .connectionLost = $0 { false } else { true } }, "the throw is the signal")
+        }
+
+        @Test func aStatusCallCanUseAShortTimeoutOfItsOwn() async throws {
+            let server = try ScriptedHelper { _, _ in Self.hello }
+            server.silentOn = .status
+            defer { server.stop() }
+            let client = HelperClient(socketPath: server.path, pingInterval: nil, requestTimeout: 30)
+            defer { client.close() }
+            _ = try await client.connect()
+            let started = ContinuousClock.now
+            await #expect(throws: HelperClientError.self) { _ = try await client.status(timeout: 0.4) }
+            #expect(started.duration(to: .now) < .seconds(5), "the call's own timeout applies, not the client's 30 s")
+        }
+
+        @Test func closingWhileARequestIsInFlightIsNotALostConnection() async throws {
+            let server = try ScriptedHelper { request, _ in
+                if case .status = request { Thread.sleep(forTimeInterval: 0.6) }
+                return Self.hello
+            }
+            defer { server.stop() }
+            let client = HelperClient(socketPath: server.path, pingInterval: nil)
+            let (events, task) = collect(client)
+            defer { task.cancel() }
+            _ = try await client.connect()
+            let pending = Task { try? await client.status() }
+            try await Task.sleep(for: .milliseconds(150))
+            client.close()
+            _ = await pending.value
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(await events.events.allSatisfy { if case .connectionLost = $0 { false } else { true } }, "the app asked for this")
+        }
+
+        @Test func anUninstallThatEndsWithTheHelpersHangUpIsNotALostConnection() async throws {
+            let server = try ScriptedHelper { _, _ in Self.hello }
+            server.hangUpAfter = .uninstall
+            defer { server.stop() }
+            let client = HelperClient(socketPath: server.path, pingInterval: nil)
+            let (events, task) = collect(client)
+            defer { task.cancel(); client.close() }
+            _ = try await client.connect()
+            _ = try await client.uninstall()
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(await events.events.allSatisfy { if case .connectionLost = $0 { false } else { true } })
+        }
+
+        @Test func aHelperThatHangsUpUnexpectedlyIsStillReportedOnce() async throws {
+            let server = try ScriptedHelper { _, _ in Self.hello }
+            server.hangUpAfter = .hello
+            defer { server.stop() }
+            let client = HelperClient(socketPath: server.path, pingInterval: nil)
+            let (events, task) = collect(client)
+            defer { task.cancel(); client.close() }
+            _ = try await client.connect()
+            #expect(await within(5) { await events.events.contains { if case .connectionLost = $0 { true } else { false } } })
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(await events.events.filter { if case .connectionLost = $0 { true } else { false } }.count == 1)
+        }
+
         // MARK: Installation state from files
 
         @Test func installationStateIsReadFromTheFilesAnyUserCanRead() throws {
@@ -364,9 +451,20 @@ extension LinkTests {
 
 private final class ScriptedHelper: @unchecked Sendable {
     let path: String
-    private var listenFD: Int32
+    private let listenFD: Int32
     private let handler: @Sendable (HelperRequest, Int) -> HelperResult
-    private let clients = Mutex<[Int32]>([])
+    /// Hangs up right after answering this verb, as the real helper does after an uninstall.
+    var hangUpAfter: HelperVerb?
+    /// Hangs up on this verb without answering.
+    var dropOn: HelperVerb?
+    /// Reads this verb and never answers it, leaving the connection open.
+    var silentOn: HelperVerb?
+    // Every descriptor here has exactly one owner that closes it, once: the accept thread closes the listener and each
+    // serving thread closes its own client. stop() only wakes them. A second close would hit whatever got the number
+    // next, which in a parallel test run is some other test's socket.
+    private let clients = Mutex<Set<Int32>>([])
+    private let stopping = Mutex(false)
+    private let acceptEnded = DispatchSemaphore(value: 0)
 
     init(handler: @escaping @Sendable (HelperRequest, Int) -> HelperResult) throws {
         self.handler = handler
@@ -376,21 +474,58 @@ private final class ScriptedHelper: @unchecked Sendable {
         address.sun_family = sa_family_t(AF_UNIX)
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { throw TestFailure("socket path too long") }
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            Darwin.close(listenFD)
+            throw TestFailure("socket path too long")
+        }
         withUnsafeMutableBytes(of: &address.sun_path) { raw in for (i, b) in bytes.enumerated() { raw[i] = b } }
         let rc = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
-        guard rc == 0, listen(listenFD, 4) == 0 else { throw TestFailure("could not listen on \(path)") }
+        guard rc == 0, listen(listenFD, 4) == 0 else {
+            Darwin.close(listenFD)
+            throw TestFailure("could not listen on \(path)")
+        }
         let fd = listenFD
+        // Non-blocking, so a connection that goes away between poll() and accept() cannot park the thread in accept().
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         Thread.detachNewThread { [self] in
+            defer {
+                Darwin.close(fd)
+                acceptEnded.signal()
+            }
             while true {
+                var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&descriptor, 1, 50)
+                if stopping.withLock({ $0 }) { return }
+                guard ready > 0 else { continue }
                 let client = accept(fd, nil, nil)
-                if client < 0 { return }
-                clients.withLock { $0.append(client) }
-                Thread.detachNewThread { [self] in serve(client) }
+                if client < 0 { continue }
+                // The accepted socket inherits the listener's non-blocking flag; serve() uses blocking reads and writes.
+                _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) & ~O_NONBLOCK)
+                // A reply written after the client hung up (a slow handler) must be an error, not a SIGPIPE for the whole test run.
+                var on: Int32 = 1
+                setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+                // Registered under the lock stop() takes, so a client accepted during stop() is either woken by it or
+                // refused here.
+                let registered = clients.withLock { set -> Bool in
+                    if stopping.withLock({ $0 }) { return false }
+                    set.insert(client)
+                    return true
+                }
+                guard registered else {
+                    Darwin.close(client)
+                    return
+                }
+                Thread.detachNewThread { [self] in
+                    serve(client)
+                    // Out of the set first: stop() must never touch a number this thread has already given back.
+                    clients.withLock { _ = $0.remove(client) }
+                    Darwin.close(client)
+                }
             }
         }
     }
 
+    /// Returns when the conversation is over. The caller closes `fd`.
     private func serve(_ fd: Int32) {
         var decoder = FrameDecoder()
         var counts: [HelperVerb: Int] = [:]
@@ -401,17 +536,24 @@ private final class ScriptedHelper: @unchecked Sendable {
             decoder.append(Data(chunk[0..<n]))
             while let frame = try? decoder.next() {
                 guard let envelope = try? HelperRequestParser.parse(frame) else { return }
+                if envelope.request.verb == dropOn { return }
+                if envelope.request.verb == silentOn { continue }
                 counts[envelope.request.verb, default: 0] += 1
                 let result = handler(envelope.request, counts[envelope.request.verb] ?? 0)
                 guard let out = try? HelperResponse(id: envelope.id, result: result).encodedFrame() else { return }
                 out.withUnsafeBytes { _ = write(fd, $0.baseAddress, $0.count) }
+                if envelope.request.verb == hangUpAfter { return }
             }
         }
     }
 
     func stop() {
-        Darwin.close(listenFD)
-        for c in clients.withLock({ $0 }) { Darwin.close(c) }
+        stopping.withLock { $0 = true }
+        // Under the lock every number in the set is still open (its thread takes this lock before closing), so the
+        // shutdown wakes that thread's read and nothing else.
+        clients.withLock { set in for c in set { shutdown(c, SHUT_RDWR) } }
+        // The accept thread notices within its poll interval and closes the listener itself.
+        _ = acceptEnded.wait(timeout: .now() + 2)
         unlink(path)
     }
 }

@@ -51,8 +51,7 @@ public enum HelperDaemon {
         for error in recovery.errors { log("restore problem: \(error)") }
         log(recovery.didWork ? "restored leftover state" : "nothing to restore")
         for name in recovery.leftAlone { log("left alone (changed since Greed wrote it): \(name)") }
-        // 3: the restore finished but some services were left as the user changed them, so Greed's proxy may still be on there.
-        exit(!recovery.errors.isEmpty ? 2 : (recovery.leftAlone.isEmpty ? 0 : 3))
+        exit(recovery.exitCode)
     }
 
     // MARK: Real

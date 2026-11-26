@@ -81,7 +81,9 @@ final class AppModel {
     var isOn: Bool { mode != .off }
 
     var presentation: Presentation {
-        .make(Presentation.Input(mode: mode, switchingTo: switchingTo, startError: startError, snapshot: snapshot, helperState: helperState))
+        .make(Presentation.Input(
+            mode: mode, switchingTo: switchingTo, startError: startError, snapshot: snapshot, helperState: helperState,
+            rememberedExpiry: signingMemory.expiry(forDevice: snapshot?.selectedUDID)))
     }
 
     var boundPort: UInt16? { snapshot?.forwarder.port }
@@ -97,6 +99,8 @@ final class AppModel {
     @ObservationIgnored var signalSources: [DispatchSourceSignal] = []
     @ObservationIgnored var lastDumpedSignature = ""
     @ObservationIgnored let dumpsState = UserDefaults.standard.bool(forKey: "greed.dumpState")
+    /// The last effective signing expiry seen per iPhone, for the day its app no longer starts.
+    private(set) var signingMemory = SigningMemory.load()
     @ObservationIgnored let logger = Logger(subsystem: "app.greed.mac", category: "state")
     @ObservationIgnored private var phoneUnavailableSince: Date?
     @ObservationIgnored private var factsTick = 0
@@ -133,6 +137,7 @@ final class AppModel {
             Task { @MainActor in
                 await self?.session?.supervisor.noteWake()
                 self?.redetectHelper()
+                self?.reconcileHelperAfterWake()
                 await self?.refreshFacts()
             }
         }
@@ -142,6 +147,48 @@ final class AppModel {
             select(UserDefaults.standard.string(forKey: "greed.mode").flatMap(Mode.init(argument:)) ?? .direct)
         }
         dumpIfChanged()
+    }
+
+    /// The Mac slept: the helper may have restored, died or lost the tunnel's network meanwhile. Ask it, and take the same
+    /// paths a live loss would. Queued behind any switch in flight, and decided against the mode at that point.
+    private func reconcileHelperAfterWake() {
+        guard mode.needsHelper else { return }
+        enqueue {
+            guard self.mode.needsHelper else { return }
+            let current = self.client
+            // A short timeout: this job sits on the mode queue, and Off or a mode switch waits behind it.
+            func ask() async -> WakeReconcile.Answer {
+                if let current, let state = try? await current.status(timeout: WakeReconcile.statusTimeoutSeconds) { return .state(state) }
+                return .gone
+            }
+            let action = await WakeReconcile.decideConfirmed(mode: self.mode, answer: await ask()) {
+                try? await Task.sleep(for: .seconds(WakeReconcile.recheckDelaySeconds))
+                return await ask()
+            }
+            switch action {
+            case .nothing:
+                break
+            case .connectionLost:
+                // The failed status call also reports the loss on the event stream, and that handler may have run
+                // during the wait. Decide against what is true now, or a second notice would name the wrong mode.
+                let stillCurrent = current.map { self.client === $0 } ?? false
+                switch WakeReconcile.lossPath(clientStillCurrent: stillCurrent, modeNow: self.mode) {
+                case .viaClient:
+                    if let current { self.handle(.connectionLost("the helper did not answer after the Mac woke"), from: current) }
+                case .announce:
+                    let was = self.mode
+                    self.mode = .direct
+                    self.post(NoticeFactory.connectionLost("the helper is not connected", record: nil, mode: was))
+                case .alreadyHandled:
+                    break
+                }
+            case .endedByHelper(let record):
+                if let current, self.client === current { self.handle(.modeEndedByHelper(record), from: current) }
+            case .restoreAndWarn(let problem):
+                let clean = await self.disconnectHelper()
+                self.post(NoticeFactory.wakeProblem(problem, restoredCleanly: clean))
+            }
+        }
     }
 
     /// Called whenever the menu opens: what is installed and what is on the network can change while it is closed.
@@ -288,11 +335,10 @@ final class AppModel {
         enqueue {
             // Decided when it runs, not when it was asked: an Off that ran first must stay off, and a mode switched on
             // ahead of this must be reported as the one that is taken down.
-            guard self.isOn else { return }
-            let was = self.mode
+            guard let restart = ModeTransitions.restart(modeWhenRun: self.mode) else { return }
             await self.shutdown()
             self.startForwarding()
-            if was.needsHelper {
+            if let was = restart.announceRemoved {
                 self.post(Notice(
                     id: "settings-restart", severity: .info, title: "Greed restarted its link",
                     body: "Changing LAN fallback restarts the link, so \(was.title) was switched off. Turn it on again.", actions: [.dismiss]
@@ -327,6 +373,7 @@ final class AppModel {
             nextRecordID += 1
             if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
         }
+        if signingMemory.record(from: next) { signingMemory.save() }
         watchKillSwitch(next)
         factsTick += 1
         if factsTick % 30 == 0 { Task { await refreshFacts() } }
@@ -348,13 +395,9 @@ final class AppModel {
                 let was = mode
                 enqueue {
                     guard self.mode == was else { return }
-                    await self.disconnectHelper()
+                    let clean = await self.disconnectHelper()
                     self.mode = .direct
-                    self.post(Notice(
-                        id: "kill-switch-off", severity: .warning, title: "\(was.title) switched off",
-                        body: "The iPhone was unavailable for \(Int(KillSwitchPolicy.graceSeconds)) seconds and the kill switch is off, so Greed gave the Mac its normal network back. Traffic now bypasses the iPhone.",
-                        actions: [.dismiss, .retry(was)]
-                    ))
+                    self.post(NoticeFactory.killSwitchOff(was: was, restoredCleanly: clean))
                 }
             }
         } else {
@@ -427,10 +470,7 @@ final class AppModel {
             post(NoticeFactory.failed(failure, mode: target))
             if previous.needsHelper, previous != target {
                 // Switching takes the old mode down first, so "your network is as it was" does not hold.
-                post(Notice(
-                    id: "previous-mode-removed", severity: .warning, title: "\(previous.title) was switched off",
-                    body: "Switching modes takes the old one down before the new one starts, so the Mac is on Direct now, whatever the kill switch says. Turn \(previous.title) on again if you want it.",
-                    actions: [.retry(previous), .dismiss]))
+                post(NoticeFactory.previousModeRemoved(previous))
             }
             if mode.needsHelper { mode = .direct }
             endHelperSession(connected)
@@ -480,9 +520,12 @@ final class AppModel {
         }
     }
 
-    /// Puts the Mac's network back and hangs up. Always safe: restore is idempotent and EOF restores anyway.
-    func disconnectHelper() async {
-        guard let current = client else { return }
+    /// Puts the Mac's network back and hangs up. Always safe: restore is idempotent and EOF restores anyway. Returns
+    /// whether the helper confirmed a clean restore; when it did not, the "may not be fully switched off" notice has
+    /// been posted (except at quit, where the app exits before anyone could read it).
+    @discardableResult
+    func disconnectHelper() async -> Bool {
+        guard let current = client else { return true }
         let was = mode
         var problem: String?
         do {
@@ -496,11 +539,11 @@ final class AppModel {
         endHelperSession(current)
         if mode.needsHelper { mode = .direct }
         if let problem, was.needsHelper {
-            var actions: [NoticeAction] = [.dismiss]
-            if let command = staleRestoreCommand { actions.insert(.copy(label: "Copy restore command", text: command), at: 0) }
-            post(Notice(id: "restore-incomplete", severity: .warning, title: "\(was.title) may not be fully switched off", body: problem, actions: actions))
+            post(NoticeFactory.restoreIncomplete(mode: was, problem: problem, restoreCommand: staleRestoreCommand))
             Task { await refreshFacts() }
+            return false
         }
+        return true
     }
 
     func endHelperSession(_ current: HelperClient) {
@@ -542,7 +585,7 @@ final class AppModel {
             endHelperSession(current)
             if was.needsHelper { mode = .direct }
             // During an activation the failed switch reports itself, and Direct has not stopped.
-            if switchingTo != nil, !was.needsHelper { break }
+            if !ModeTransitions.reportsConnectionLoss(was: was, switching: switchingTo != nil) { break }
             let path = endpoint.socketPath
             Task {
                 let record = await HelperClient.lastRestore(socketPath: path)

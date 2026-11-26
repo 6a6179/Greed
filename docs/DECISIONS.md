@@ -31,6 +31,8 @@ The result of each device test, filled in by hand after running [DEVICE-TESTS.md
 | T12 | System proxy mode | | | |
 | T13 | Full tunnel mode | | | |
 | T14 | LAN and hotspot (Mac side) | | | |
+| Kill -9 matrix | The helper puts the network back when the app is killed in each mode | | | |
+| Fresh rollback | The recovery commands, in order, bring the network back after a bad state | | | |
 
 ## Go or no-go
 

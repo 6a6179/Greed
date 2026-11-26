@@ -44,7 +44,9 @@ public enum HelperClientEvent: Sendable, Equatable {
     /// The mode went to off without this client asking. `record` says why and what was put back; nil when the helper
     /// kept no record.
     case modeEndedByHelper(RestoreRecord?)
-    /// The helper answered a ping with an error (for example `port-not-owned`). It hangs up after that.
+    /// The helper answered a ping with an error (for example `port-not-owned`). It hangs up after that, so a refusal
+    /// can be followed by `connectionLost`: the two are separate signals (what the helper said, and that the session
+    /// is over). A `close()` or a finished uninstall by this client is never reported as a loss.
     case helperError(HelperErrorBody)
     /// The connection is gone. The helper restores on EOF, so the Mac's network is back to normal.
     case connectionLost(String)
@@ -66,6 +68,8 @@ public final class HelperClient: @unchecked Sendable {
     private let pingTimeout: Double
     private let io = DispatchQueue(label: "app.greed.helper-client", qos: .utility)
     private let abortFD = Mutex<Int32>(-1)
+    /// Set by `close()` and once an uninstall was answered: the hang-up that follows is expected, not a lost connection.
+    private let closing = Mutex<Bool>(false)
 
     // Confined to `io`.
     private var fd: Int32 = -1
@@ -103,6 +107,7 @@ public final class HelperClient: @unchecked Sendable {
     public func connect() async throws -> HelperHello {
         try await onIO { [self] in
             guard fd < 0 else { throw HelperClientError.protocolViolation("already connected") }
+            closing.withLock { $0 = false }
             try openSocket()
             // A failed hello is reported by the throw; a connectionLost event on top of it would be a second signal.
             lostReported = true
@@ -126,6 +131,7 @@ public final class HelperClient: @unchecked Sendable {
 
     /// Stops pinging and closes the socket. The helper restores whatever mode was active when it sees the EOF.
     public func close() {
+        closing.withLock { $0 = true }
         abort()
         io.async { [self] in
             teardown()
@@ -144,8 +150,8 @@ public final class HelperClient: @unchecked Sendable {
     // MARK: Verbs
 
     @discardableResult
-    public func status() async throws -> HelperState {
-        let result = try await send(.status)
+    public func status(timeout: Double? = nil) async throws -> HelperState {
+        let result = try await send(.status, timeout: timeout)
         guard let state = result.state else { throw HelperClientError.protocolViolation("status reply has no state") }
         return state
     }
@@ -178,13 +184,14 @@ public final class HelperClient: @unchecked Sendable {
     }
 
     /// Sends one request. Errors from the helper are thrown as `.helper`.
-    public func send(_ request: HelperRequest) async throws -> HelperResult {
+    /// `timeout` overrides the client's request timeout for this one call.
+    public func send(_ request: HelperRequest, timeout: Double? = nil) async throws -> HelperResult {
         try await onIO { [self] in
             guard fd >= 0 else { throw HelperClientError.notConnected }
             if request.verb.needsCompatibleVersion, !compatible {
                 throw HelperClientError.versionMismatch(helper: helperVersion, client: clientVersion)
             }
-            let result = try self.request(request, timeout: requestTimeout)
+            let result = try self.request(request, timeout: timeout ?? requestTimeout)
             applyOutcome(of: request, result: result)
             return result
         }
@@ -240,13 +247,20 @@ public final class HelperClient: @unchecked Sendable {
     private func closeSocket() {
         timer?.cancel()
         timer = nil
-        readSource?.cancel()
-        readSource = nil
         if fd >= 0 {
             abortFD.withLock { $0 = -1 }
-            Darwin.close(fd)
+            if let readSource {
+                // Closing a descriptor a dispatch source still watches lets its number be reused while the source is
+                // registered, and the next source on that number (a reconnect gets the same one) can then miss its
+                // events. So the source closes it from its cancel handler; the helper still sees the hang-up now.
+                shutdown(fd, SHUT_RDWR)
+                readSource.cancel()
+            } else {
+                Darwin.close(fd)
+            }
             fd = -1
         }
+        readSource = nil
         endActivity()
     }
 
@@ -259,7 +273,7 @@ public final class HelperClient: @unchecked Sendable {
     private func lost(_ reason: String) {
         closeSocket()
         intendedMode = .off
-        guard !lostReported else { return }
+        guard !lostReported, !closing.withLock({ $0 }) else { return }
         lostReported = true
         sink.yield(.connectionLost(reason))
     }
@@ -323,6 +337,8 @@ public final class HelperClient: @unchecked Sendable {
             intendedMode = .tunnel
             beginActivity()
         case .proxyDisable, .tunnelDown, .restore, .uninstall:
+            // The helper hangs up right after an uninstall reply; that EOF may be read before uninstall() gets to close().
+            if case .uninstall = request { closing.withLock { $0 = true } }
             intendedMode = .off
             endActivity()
         default:
@@ -344,6 +360,9 @@ public final class HelperClient: @unchecked Sendable {
         // Between requests the queue is free, so a hang-up is noticed at once instead of at the next ping.
         let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: io)
         reader.setEventHandler { [self] in idleReadable() }
+        // From here on the source owns the descriptor and closes it once it has let go of it (see closeSocket()).
+        let owned = fd
+        reader.setCancelHandler { Darwin.close(owned) }
         reader.resume()
         readSource = reader
     }

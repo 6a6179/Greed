@@ -199,6 +199,23 @@ struct PhoneControllerTests {
         #expect(c.lab == .simulatorDefault)
     }
 
+    @Test func aHotspotSampleThatFinishesAfterStopDoesNotComeBack() async throws {
+        let rig = try await makeRig()
+        defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
+        let c = rig.controller
+        c.hotspotSampler = {
+            try? await Task.sleep(for: .milliseconds(800))
+            return true
+        }
+        c.start()
+        guard await waitUntil("running", { c.isRunning }) else { return }
+        // The first sample is under way (the heartbeat samples on its first beat) when the app is stopped.
+        try await Task.sleep(for: .milliseconds(300))
+        c.stop()
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(!c.hotspotActive, "a sample that was in flight at stop must not put a stale hotspot back")
+    }
+
     @Test func stopSwitchesOpenLanOffAndClearsSampledState() async throws {
         let rig = try await makeRig()
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
@@ -216,9 +233,19 @@ struct PhoneControllerTests {
 
         // A second start must come up closed, even though nothing asked for that in between.
         c.start()
-        guard await waitUntil("running again", { c.isRunning && c.listener.state == .ready }) else { return }
-        let port = try #require(c.listener.port)
-        let status = await request(port, "GET", "/greed/v1/status")
+        // `listener` can still hold the first run's last event for a moment: stop() sets it to idle at once, and the
+        // engine's own events from before the stop are delivered after that. A port read too early is then the old,
+        // closed one, so ask until the new listener answers.
+        var answer: (status: Int, body: Data)?
+        let deadline = Date().addingTimeInterval(8)
+        while answer == nil, Date() < deadline {
+            if c.isRunning, c.listener.state == .ready, let port = c.listener.port {
+                let reply = await request(port, "GET", "/greed/v1/status")
+                if reply.status == 200 { answer = reply }
+            }
+            if answer == nil { try? await Task.sleep(for: .milliseconds(50)) }
+        }
+        let status = try #require(answer, "the second start never answered")
         #expect(try GreedJSON.decode(StatusResponse.self, from: status.body).lanAccess == .off)
         c.stop()
     }

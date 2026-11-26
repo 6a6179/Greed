@@ -11,7 +11,7 @@ Two parts:
   - **System proxy:** sets the HTTP, HTTPS and SOCKS proxy of the network services that are enabled when you turn it on. A service that appears later (a USB Ethernet adapter, a new Wi-Fi service) is not covered and goes out direct.
   - **Full tunnel:** a utun interface, routes and a fake primary service, run by the bundled `greed-tun` engine (built from the pinned `hev-socks5-tunnel` submodule).
 
-  The last two need a **root helper**. Installing it (from the app's helper window, or `sudo sh scripts/install-helper.sh`) puts `greedd` in `/Library/PrivilegedHelperTools`, a LaunchDaemon plist in `/Library/LaunchDaemons`, a config in `/Library/Application Support/Greed`, and writes its socket and log under `/var/run` and `/var/log`. The helper restores your network settings when the app goes away, but **deleting Greed.app does not remove it: the root daemon stays behind** until you uninstall it from the app, or run `sudo sh scripts/uninstall-helper.sh`.
+  The last two need a **root helper**. Installing it (from the app's helper window, or by hand with `sudo sh scripts/install-helper.sh /path/to/Greed.app/Contents/Helpers "$(id -u)"`, see T11 in [docs/DEVICE-TESTS.md](docs/DEVICE-TESTS.md)) puts `greedd` in `/Library/PrivilegedHelperTools`, a LaunchDaemon plist in `/Library/LaunchDaemons`, a config in `/Library/Application Support/Greed`, and writes its socket and log under `/var/run` and `/var/log`. The helper restores your network settings when the app goes away, but **deleting Greed.app does not remove it: the root daemon stays behind** until you uninstall it from the app, or run `sudo sh scripts/uninstall-helper.sh`.
 
   The LAN leg is not encrypted and the Mac does not verify the phone on it; use it only on a network you trust.
 
@@ -98,9 +98,15 @@ Packages/GreedKit/     protocol, support, proxy engine, phone kit, Mac link, gre
 docs/                  device test procedure, decision table
 ```
 
+## When the iPhone app stops launching
+
+A re-signed app stops launching when the provisioning profile or the certificate that signed it expires, whichever comes first, and the certificate can run out days before the profile. `scripts/inspect-signed-ipa.sh` reads the signing certificate from the code signature, prints both dates and says which is first. The iPhone app reports the earlier date too, with an info line from 14 days out and a warning from 3 days out, and the Mac menu shows "Signature expires in N days" over the same period. Re-sign and reinstall before that date: a dead app cannot warn anyone. The Mac remembers the last date it saw, and when the app stops answering after that date it says the signature has probably run out.
+
+The app itself only has the profile's list of certificates to go by. If the profile lists more than one, the app uses the earliest one that was still valid when it was launched, which can be earlier than the real date; the script prints a note when that is the case. None of this has been checked against a profile from a real signing service yet.
+
 ## If your network is broken
 
-If Greed's system proxy or tunnel is left on after a crash, try these in order. Each is safe to run when there is nothing to fix:
+If Greed's system proxy or tunnel is left on after a crash, try these in order. The first three are safe to run when there is nothing to fix. The last one removes the helper, so run it only when you want that:
 
 ```sh
 Packages/GreedKit/.build/release/greedctl helper restore   # needs: (cd Packages/GreedKit && swift build -c release --product greedctl)
@@ -108,6 +114,8 @@ sh scripts/greed-restore.sh --check                        # lists what it would
 sudo sh scripts/greed-restore.sh                           # switches Greed's proxies off with plain networksetup
 sudo sh scripts/uninstall-helper.sh                        # restores, then removes the helper (--force if the restore keeps failing)
 ```
+
+`greed-restore.sh` looks for Greed's proxy on port 47080. If the app had to use another port, pass it (`sh scripts/greed-restore.sh --check 47081`), or run `sudo sh scripts/greed-restore.sh --all` to switch off the web, secure web and SOCKS proxies of every service.
 
 Or open System Settings, Network, your service, Details, Proxies, and switch the proxies off by hand.
 

@@ -35,8 +35,9 @@ final class ServerRig: @unchecked Sendable {
     func client(timeout: TimeInterval = 5) throws -> HelperSocketClient { try HelperSocketClient(socketPath: path, timeout: timeout) }
 
     func stop() {
-        queue.sync { server.stop() }
-        close(listenFD)
+        // The listener is closed once the server's accept source has let go of it, not while it still watches it.
+        let fd = listenFD
+        queue.sync { server.stop(listenerReleased: { close(fd) }) }
         try? FileManager.default.removeItem(atPath: dir)
     }
 }

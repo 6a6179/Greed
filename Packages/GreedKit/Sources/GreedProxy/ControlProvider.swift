@@ -14,11 +14,14 @@ public struct PhoneStatusFields: Sendable, Equatable {
     public var bundleID: String
     public var signingExpiry: String?
     public var backgroundModes: [String]
+    public var profileExpiry: String?
+    public var certificateExpiry: String?
 
     public init(
         appVersion: String = "0", gitSHA: String = "unknown", isSimulator: Bool = false, appState: AppState = .unknown,
         keepalive: KeepaliveStatus = KeepaliveStatus(), hotspotActive: Bool = false, bundleID: String = "",
-        signingExpiry: String? = nil, backgroundModes: [String] = []
+        signingExpiry: String? = nil, backgroundModes: [String] = [],
+        profileExpiry: String? = nil, certificateExpiry: String? = nil
     ) {
         self.appVersion = appVersion
         self.gitSHA = gitSHA
@@ -29,6 +32,8 @@ public struct PhoneStatusFields: Sendable, Equatable {
         self.bundleID = bundleID
         self.signingExpiry = signingExpiry
         self.backgroundModes = backgroundModes
+        self.profileExpiry = profileExpiry
+        self.certificateExpiry = certificateExpiry
     }
 }
 

@@ -89,6 +89,10 @@ remove_file "$TUN"
 remove_file "$SUPPORT_DIR/helper.plist"
 remove_file "$SUPPORT_DIR/journal.plist"
 remove_file "$SUPPORT_DIR/journal.plist.tmp"
+# Journals the helper set aside as unreadable, and the ones it later marked as checked, each possibly with a counter.
+for aside in "$SUPPORT_DIR"/journal.plist.unreadable* "$SUPPORT_DIR"/journal.plist.reviewed*; do
+  if [ -e "$aside" ] || [ -L "$aside" ]; then remove_file "$aside"; fi
+done
 remove_file "$SUPPORT_DIR/last-restore.json"
 remove_file "$SOCKET"
 remove_file "$LOG_FILE"

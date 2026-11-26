@@ -74,6 +74,12 @@ public final class TunnelController: @unchecked Sendable {
         return detector.detect(ourInterface: active.interface)
     }
 
+    /// Runs the post-start checks again against the live tunnel. Nil when no tunnel is up.
+    public func currentVerification() -> TunnelVerification? {
+        guard let active else { return nil }
+        return verify(serviceID: active.serviceID, interface: active.interface)
+    }
+
     /// The 9-step sequence. Each failure unwinds what came before it.
     public func up(socksPort: UInt16, onEngineExit: @escaping @Sendable (Int32) -> Void) throws -> TunnelInfo {
         guard active == nil else { throw TunnelFailure(HelperProtocolError(.wrongMode, "tunnel is already up")) }

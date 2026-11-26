@@ -41,15 +41,17 @@ enum NoticeFactory {
     // MARK: Helper-initiated restores
 
     /// The helper put the Mac's network back on its own. Says why and what it did, in plain words.
-    static func restoredByHelper(_ record: RestoreRecord?, mode: Mode) -> Notice {
+    /// - Parameter mode: the mode that was on, or nil when the record alone does not say (see `RestoredMode`).
+    static func restoredByHelper(_ record: RestoreRecord?, mode: Mode?) -> Notice {
         guard let record else {
             return Notice(
-                id: "restored", severity: .warning, title: "\(mode.title) stopped",
+                id: "restored", severity: .warning, title: mode.map { "\($0.title) stopped" } ?? "Greed's network settings were switched off",
                 body: "The helper switched it off and put your network back. It kept no record of why.", actions: [.dismiss]
             )
         }
         return Notice(
-            id: "restored", severity: record.reason.isAutomatic ? .warning : .info, title: "\(mode.title) was switched off",
+            id: "restored", severity: record.reason.isAutomatic ? .warning : .info,
+            title: mode.map { "\($0.title) was switched off" } ?? "Network settings were restored",
             body: restoreSummary(record), actions: [.dismiss]
         )
     }

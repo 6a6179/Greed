@@ -33,6 +33,8 @@ struct Presentation: Equatable {
     /// One line telling the user what to do next. Nil when nothing needs doing.
     var fix: String?
     var warnings: [String]
+    /// Things worth knowing that are not problems yet, such as a signature that runs out in ten days.
+    var notes: [String] = []
 
     /// What the menu line says about the active mode, e.g. "System proxy on 127.0.0.1:47080".
     var modeLine: String?
@@ -47,6 +49,8 @@ struct Presentation: Equatable {
         var snapshot: LinkSnapshot?
         /// The helper's state while connected.
         var helperState: HelperState?
+        /// The last signing expiry seen for the selected iPhone, kept by the app, for when the iPhone app stops answering.
+        var rememberedExpiry: Date?
     }
 
     static func make(_ input: Input, now: Date = Date()) -> Presentation {
@@ -64,11 +68,12 @@ struct Presentation: Equatable {
         }
 
         var warnings = [String]()
+        var notes = [String]()
         if let port = snapshot.forwarder.port, port != Wire.macForwarderPort {
             warnings.append("Port \(Wire.macForwarderPort) was busy, so the proxy listens on \(port).")
         }
-        if let expiry = snapshot.phone?.signingExpiry, let warning = signingWarning(expiry, now: now) {
-            warnings.append(warning)
+        if let iso = snapshot.phone?.signingExpiry, let expiry = SigningExpiry.date(fromISO: iso), let assessment = SigningExpiry.assess(expiry, now: now) {
+            if assessment.level == .info { notes.append(assessment.text) } else { warnings.append(assessment.text) }
         }
         warnings.append(contentsOf: snapshot.warnings.map(\.message))
         if snapshot.state == .hotspotActive, !snapshot.warnings.contains(where: { $0.kind == .hotspotActive }) {
@@ -83,7 +88,7 @@ struct Presentation: Equatable {
             )
         }
 
-        let base = health(snapshot)
+        let base = health(snapshot, rememberedExpiry: input.rememberedExpiry, now: now)
         let modeLine = Self.modeLine(input, snapshot: snapshot)
         var headline = base.headline
         var glyph = base.glyph
@@ -99,7 +104,7 @@ struct Presentation: Equatable {
             }
         }
         return Presentation(
-            glyph: glyph, headline: headline, fix: base.fix, warnings: warnings, modeLine: modeLine, consequence: consequence
+            glyph: glyph, headline: headline, fix: base.fix, warnings: warnings, notes: notes, modeLine: modeLine, consequence: consequence
         )
     }
 
@@ -115,7 +120,7 @@ struct Presentation: Equatable {
         }
     }
 
-    static func health(_ s: LinkSnapshot) -> (glyph: Glyph, headline: String, fix: String?) {
+    static func health(_ s: LinkSnapshot, rememberedExpiry: Date? = nil, now: Date = Date()) -> (glyph: Glyph, headline: String, fix: String?) {
         if s.state == .checking && !s.usbmuxReachable {
             return (.connecting, "Looking for your iPhone", nil)
         }
@@ -141,7 +146,9 @@ struct Presentation: Equatable {
         case .lockedOrUntrusted:
             return (.problem, "The iPhone will not talk", "Unlock the iPhone and tap Trust if it asks about this computer.")
         case .appNotListening:
-            return (.problem, "Greed is not running on the iPhone", "Open Greed on the iPhone and tap Start.")
+            // An app whose signature ran out does not launch, so "open Greed" would not help.
+            let expired = SigningExpiry.deadAppFix(remembered: rememberedExpiry, now: now)
+            return (.problem, "Greed is not running on the iPhone", expired ?? "Open Greed on the iPhone and tap Start.")
         case .phoneSuspended:
             return (.problem, "Greed on the iPhone is asleep", "Open Greed on the iPhone and keep it in front until a keep-alive layer is on.")
         case .noCellular:
@@ -153,17 +160,5 @@ struct Presentation: Equatable {
         case .ready:
             return (.ready, "Ready: \(target) (\(via))", nil)
         }
-    }
-
-    /// Free developer signatures last seven days, and an expired app simply stops launching.
-    static func signingWarning(_ iso: String, now: Date) -> String? {
-        let plain = ISO8601DateFormatter()
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = plain.date(from: iso) ?? fractional.date(from: iso) else { return nil }
-        let left = date.timeIntervalSince(now)
-        if left <= 0 { return "The iPhone app's signature has expired. Re-sign and reinstall it." }
-        if left < 48 * 3600 { return "The iPhone app's signature expires in \(Format.duration(left)). Re-sign it soon." }
-        return nil
     }
 }

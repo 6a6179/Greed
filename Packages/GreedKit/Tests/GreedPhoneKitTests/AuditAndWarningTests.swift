@@ -143,7 +143,38 @@ struct AuditAndWarningTests {
 
         i.signingDaysRemaining = -2
         #expect(PhoneWarningBuilder.build(i).first { $0.kind == .signingExpiring }?.severity == .critical)
-        i.signingDaysRemaining = 5
+        i.signingDaysRemaining = 20
         #expect(!kinds(i).contains(.signingExpiring))
+    }
+
+    @Test func signingExpiryWarnsFromFourteenDaysAsInfoAndFromThreeAsAWarning() throws {
+        var i = WarningInputs()
+        i.audit = intact
+        i.signingEndsAt = Date(timeIntervalSince1970: 1_893_456_000)  // 2030-01-01
+        func signing(_ days: Int) -> PhoneWarning? {
+            i.signingDaysRemaining = days
+            return PhoneWarningBuilder.build(i).first { $0.kind == .signingExpiring }
+        }
+        #expect(signing(15) == nil)
+        let info = try #require(signing(14))
+        #expect(info.severity == .info)
+        #expect(info.message == "Signed until 2030-01-01 UTC, 14 days left. Re-sign and reinstall before then.")
+        #expect(try #require(signing(4)).severity == .info)
+        #expect(try #require(signing(3)).severity == .warning)
+        #expect(try #require(signing(0)).severity == .warning)
+        #expect(try #require(signing(0)).message.contains("less than a day left"))
+        #expect(!(try #require(signing(0)).message.contains("0 days")))
+        #expect(try #require(signing(-1)).severity == .critical)
+        #expect(try #require(signing(-1)).message.contains("2030-01-01 UTC"))
+        i.signingDaysRemaining = 60
+        i.signingUnreadableCertificates = 2
+        let note = try #require(PhoneWarningBuilder.build(i).first { $0.id == "signing-unreadable" })
+        #expect(note.severity == .info && note.message.contains("2 signing certificate"))
+        i.signingUnreadableCertificates = 0
+        #expect(!PhoneWarningBuilder.build(i).contains { $0.id == "signing-unreadable" })
+        #expect(try #require(signing(1)).message.contains("1 day left"))
+        let dead = try #require(signing(-1))
+        #expect(dead.severity == .critical)
+        #expect(dead.message.contains("expired") && dead.message.contains("2030-01-01"))
     }
 }

@@ -20,6 +20,9 @@ struct MenuContentView: View {
             }
             ForEach(notices) { noticeView($0) }
             if !presentation.warnings.isEmpty { warnings(presentation.warnings) }
+            ForEach(presentation.notes, id: \.self) { note in
+                Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let snapshot = model.snapshot {
                 Divider()
                 details(snapshot, presentation)

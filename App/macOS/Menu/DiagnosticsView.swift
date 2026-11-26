@@ -108,6 +108,8 @@ struct DiagnosticsView: View {
         row("LAN access", phone.lanAccess.rawValue)
         row("Lab mode", phone.labMode ? "on" : "off")
         row("Signing expiry", phone.signingExpiry ?? "unknown")
+        if let date = phone.profileExpiry { row("  Profile expires", date) }
+        if let date = phone.certificateExpiry { row("  Certificate expires", date) }
     }
 
     private func section(_ title: String) -> some View {

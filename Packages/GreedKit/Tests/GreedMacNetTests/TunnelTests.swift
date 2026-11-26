@@ -47,6 +47,30 @@ extension MacNetTests {
             #expect(state.verification?.ok == true)
         }
 
+        /// Right after wake the store watch may not have fired, and the answer from tunnel.up is old. A status request
+        /// looks again instead of repeating what it remembers.
+        @Test func statusChecksTheLiveTunnelAgainInsteadOfRepeatingTheAnswerFromStart() throws {
+            let rig = Rig()
+            let s = try rig.session()
+            #expect(try rig.tunnelUp(s).ok)
+            #expect(rig.state(s)?.conflicts.isEmpty == true)
+            #expect(rig.state(s)?.verification?.ok == true)
+            // Somebody else's resolver takes over; nothing told the helper (no store event is fired here).
+            rig.fakes.commands.setResponse(CommandPolicy.scutil, ["--dns"], CommandResult(stdout: """
+                DNS configuration
+
+                resolver #1
+                  nameserver[0] : 100.100.100.100
+                  if_index : 51 (utun29)
+                  flags    : Request A records
+
+                """))
+            let state = try #require(rig.state(s))
+            #expect(state.mode == .tunnel)
+            #expect(state.verification?.ok == false)
+            #expect(state.conflicts.contains { $0.kind == .foreignResolver })
+        }
+
         @Test func downReversesIt() throws {
             let rig = Rig()
             let s = try rig.session()

@@ -122,6 +122,17 @@ public protocol JournalStoring: Sendable {
     func remove() throws
     /// Moves an unreadable journal aside (keeping the bytes) so it stops counting as pending.
     func quarantine() throws
+    /// Is there a set-aside journal whose live proxy state nobody has checked yet? It outlives the process, so a second
+    /// enable, a tunnel.up or a restore after a restart still knows the settings may be Greed's.
+    func hasUnacknowledgedQuarantine() -> Bool
+    /// The live settings were checked: the set-aside files stay (renamed) for diagnosis but stop counting.
+    func acknowledgeQuarantine() throws
+    /// Is the journal one another format version wrote? It stays in place and no retry here can ever read it.
+    func hasForeignVersion() -> Bool
+}
+
+extension JournalStoring {
+    public func hasForeignVersion() -> Bool { false }
 }
 
 public protocol PortOwnership: Sendable {

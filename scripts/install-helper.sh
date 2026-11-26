@@ -174,8 +174,9 @@ if [ -z "$PIN_GREEDD" ] || [ -z "$PIN_GREED_TUN" ]; then
   say "warning: no --sha256 pins given, so nothing ties these binaries to a build you trust. Only continue if you built them yourself."
 fi
 for name in greedd greed-tun; do
-  # The source could have been swapped for a symlink after the checks above. The stage is root-only, so what is there
-  # now cannot change; refuse anything but a plain file before chown and chmod (which follow links) touch it.
+  # A backstop that cannot fire today: ditto copies the target of a symlink as a regular file, so a swapped source never
+  # lands here as a link. What keeps chown and chmod safe is that the stage is a root-only 0700 directory nobody else can
+  # write into. This stays in case the copy step ever changes to one that preserves links.
   if [ "$DRY" -eq 0 ]; then
     [ ! -L "$STAGE/$name" ] || die "staged $name is a symlink; refusing"
     [ -f "$STAGE/$name" ] || die "staged $name is not a regular file; refusing"

@@ -7,7 +7,9 @@ import Testing
 
 private func repoRoot() -> URL {
     var url = URL(fileURLWithPath: #filePath)
-    for _ in 0..<5 { url.deleteLastPathComponent() }
+    while url.path != "/", !FileManager.default.fileExists(atPath: url.appendingPathComponent("Makefile").path) {
+        url.deleteLastPathComponent()
+    }
     return url
 }
 
@@ -47,14 +49,7 @@ extension MacNetTests {
         }
 
         @Test func bootRecoveryNamesTheServicesItLeftAlone() throws {
-            let rig = Rig()
-            let s = try rig.session()
-            _ = try rig.enableProxy(s)
-            var live = try #require(rig.fakes.preferences.committed("SVC-WIFI"))
-            live["SOCKSPort"] = .int(9999)
-            rig.fakes.preferences.setCommitted("SVC-WIFI", live)
-            rig.service.disconnect(session: s)  // the journal is gone, the edit stays
-            // A fresh helper over the same journal: put the journal back to model a leftover one.
+            // A second helper whose journal still holds the enable, with one service edited since.
             let rig2 = Rig()
             let s2 = try rig2.session()
             _ = try rig2.enableProxy(s2)
@@ -66,12 +61,11 @@ extension MacNetTests {
             #expect(recovery.errors.isEmpty)
         }
 
-        @Test func theUninstallScriptTreatsExitThreeAsAWarningNotAsRestored() throws {
+        /// A text check only: nothing here runs the script (it needs root and the installed helper's path).
+        @Test func theUninstallScriptMentionsExitThreeAsAWarning() throws {
             let text = try String(contentsOf: repoRoot().appendingPathComponent("scripts/uninstall-helper.sh"), encoding: .utf8)
             #expect(text.contains("-eq 3"))
             #expect(text.contains("WARNING"))
-            let daemon = try String(contentsOf: repoRoot().appendingPathComponent("Packages/GreedKit/Sources/GreedMacNet/Server/HelperDaemon.swift"), encoding: .utf8)
-            #expect(daemon.contains("recovery.leftAlone.isEmpty ? 0 : 3"))
         }
 
         // MARK: uninstall removes what it can and says what it could not
@@ -112,6 +106,26 @@ extension MacNetTests {
             #expect(rig.fakes.journal.status().present == false)
             rig.fakes.clock.advance(by: 31)
             #expect(exited.with { $0 } == 1, "with the journal set aside the helper may idle out")
+        }
+
+        @Test func aJournalFromAnotherVersionStopsTheRetryLoopAndStillRefuses() throws {
+            let rig = Rig(idleExit: 30)
+            let exited = Guarded<Int>(0)
+            rig.service.onIdleExit = { exited.with { $0 += 1 } }
+            let s = try rig.session()
+            rig.fakes.journal.makeForeignVersion(99)
+            rig.service.disconnect(session: s)
+            rig.log.clear()
+            rig.fakes.clock.advance(by: 200)
+            #expect(!rig.log.entries.contains { $0.contains("journal.load") }, "nothing may keep retrying a journal it cannot read")
+            #expect(exited.with { $0 } == 1, "the helper may idle out; launchd starts it again for the next client")
+            // The journal is still there, and the specific reason is what the next client is told.
+            #expect(rig.fakes.journal.status().present)
+            let s2 = try rig.session()
+            let reply = try rig.enableProxy(s2)
+            #expect(reply.ok == false)
+            #expect(reply.error?.message.contains("different version of Greed") == true)
+            #expect(reply.error?.message.contains("format 99") == true)
         }
 
         @Test func theUninstallRefusalNamesTheTerminalWayOut() throws {

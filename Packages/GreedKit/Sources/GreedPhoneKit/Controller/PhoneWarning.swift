@@ -1,3 +1,4 @@
+import Foundation
 import GreedProtocol
 
 public struct PhoneWarning: Sendable, Equatable, Identifiable {
@@ -32,6 +33,10 @@ public struct WarningInputs: Sendable {
     public var keepalive = KeepaliveStatus()
     public var lowPowerMode = false
     public var signingDaysRemaining: Int?
+    /// When the app stops launching (the earlier of the profile and the certificates), for the message.
+    public var signingEndsAt: Date?
+    /// Certificates in the profile whose date could not be read. The date above ignores them, so it may be too late.
+    public var signingUnreadableCertificates = 0
     /// Set only for a suspension seen recently, so the banner goes away by itself.
     public var recentSuspensionSeconds: Double?
     public var engineWarnings: [String] = []
@@ -42,6 +47,10 @@ public struct WarningInputs: Sendable {
 }
 
 public enum PhoneWarningBuilder {
+    /// An info line this many whole days out, a warning from `signingWarningDays`. A dead app cannot warn anyone.
+    static let signingInfoDays = 14
+    static let signingWarningDays = 3
+
     public static func build(_ i: WarningInputs) -> [PhoneWarning] {
         var out: [PhoneWarning] = []
         let needsCellular = i.lab.egressPolicy == .cellularRequired || i.lab.egressPolicy == .cellularInterface
@@ -93,9 +102,24 @@ public enum PhoneWarningBuilder {
             out.append(PhoneWarning(kind: .lowPowerMode, severity: .info,
                 message: "Low Power Mode is on. iOS may suspend Greed sooner."))
         }
-        if let days = i.signingDaysRemaining, days < 2 {
-            let text = days < 0 ? "The signature on this app has expired." : "The signature on this app expires in \(max(days, 0)) day(s)."
-            out.append(PhoneWarning(kind: .signingExpiring, severity: days < 0 ? .critical : .warning, message: text + " Re-sign and reinstall."))
+        if let days = i.signingDaysRemaining, days <= Self.signingInfoDays {
+            let date = i.signingEndsAt.map { $0.formatted(Date.ISO8601FormatStyle().year().month().day()) + " UTC" }
+            let text: String
+            let severity: PhoneWarning.Severity
+            if days < 0 {
+                text = "The signature on this app has expired." + (date.map { " It ended on \($0)." } ?? "") + " Re-sign and reinstall."
+                severity = .critical
+            } else {
+                let left = days == 0 ? "less than a day left" : days == 1 ? "1 day left" : "\(days) days left"
+                text = "Signed until \(date ?? "an unknown date"), \(left). Re-sign and reinstall before then."
+                severity = days <= Self.signingWarningDays ? .warning : .info
+            }
+            out.append(PhoneWarning(kind: .signingExpiring, severity: severity, message: text))
+        }
+        if i.signingEndsAt != nil, i.signingUnreadableCertificates > 0 {
+            out.append(PhoneWarning(kind: .signingExpiring, severity: .info,
+                message: "\(i.signingUnreadableCertificates) signing certificate(s) could not be read, so the signing date shown may be later than the real one.",
+                id: "signing-unreadable"))
         }
         if let gap = i.recentSuspensionSeconds {
             out.append(PhoneWarning(kind: .suspended, severity: .warning,

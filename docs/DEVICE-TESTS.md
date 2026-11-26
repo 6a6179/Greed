@@ -76,18 +76,22 @@ Tip: from here on, put a label in the phone's log before each test, so the Mac a
 
 ## T0. Signer check (before installing anything)
 
-Run this on the IPA your re-signer gave back, before you install it. The second argument is optional; without it the newest `build/out/*-unsigned.ipa` is used as the reference.
+Run this on the IPA your re-signer gave back, before you install it. Give it the exact unsigned IPA you sent to the signer as the second argument (the one the CI built, if you downloaded that):
 
 ```bash
-scripts/inspect-signed-ipa.sh path/to/signed.ipa
+scripts/inspect-signed-ipa.sh path/to/signed.ipa path/to/the-unsigned.ipa
 ```
+
+The second argument is optional only if you built the app yourself: without it the script uses the newest `build/out/*-unsigned.ipa`, and exits 2 with "no unsigned reference IPA" if `make ipa` was never run here. A reference from a different build adds noise to the Info.plist diff.
 
 | | |
 |---|---|
-| **Pass** | Exit code 0. `UIBackgroundModes` still lists `audio` and `location`, and every usage string survived. Note the profile expiry date it prints. |
+| **Pass** | Exit code 0. `UIBackgroundModes` still lists `audio` and `location`, and every usage string survived. Note the dates it prints. |
 | **If background modes are gone** | Do not install. Without `audio` and `location` only the foreground hold works, and the app turns those layers off by itself. Use another signer. |
 | **If the bundle ID changed** | Expected; the app does not depend on it. |
-| **If the profile expires within days** | The whole test plan has to fit before that date. |
+| **Which date matters** | The app stops launching when the provisioning profile **or** the certificate that signed it expires, whichever is first, and the certificate can run out days before the profile. The script reads the signing certificate from the code signature, marks it in the profile's list ("signed this app") and prints a "first to expire" line; that date is the one that matters. The iPhone app and the Mac menu show the same date (the phone reports it as `signingExpiry`, with `profileExpiry` and `certificateExpiry` beside it), unless the profile lists another certificate that runs out sooner: the app cannot tell which certificate signed it, so it warns from the earliest one, and the script prints a note saying so. |
+| **If the signing certificate is not one the profile lists** | Do not install it: iOS normally refuses an app like that. Ask the signer for a certificate and profile that belong together. |
+| **If the earlier date is within days** | The whole test plan has to fit before that date. The script reports a problem when it is under 7 days away. The phone shows a line from 14 days out and a warning from 3 days out, and the Mac menu shows "Signature expires in N days" from 14 days out. |
 
 ## T1. Phone-only self-test
 
@@ -561,7 +565,7 @@ After every row:
 
 ### T14. LAN and hotspot (Mac side)
 
-This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **Authenticated** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
+This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default and only the phone's own Security screen can allow it. Two things must be true first. On the phone, Security > LAN access is **Authenticated** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
 
 ```bash
 "$GC" lan probe --pair
@@ -632,12 +636,14 @@ sudo sh scripts/greed-restore.sh --check
 sudo sh scripts/uninstall-helper.sh
 ```
 
-`uninstall-helper.sh` restores first, then removes the helper's files. `--check` only lists, it changes nothing. If the restore reports that it left a service alone (you or another tool changed that service's proxy settings after Greed set them), the script says so in a WARNING line and still removes the helper: check System Settings, Network, Proxies by hand. If the helper's saved journal is damaged and the uninstall is refused, `sudo sh scripts/uninstall-helper.sh --force` removes the helper anyway; the damaged journal is kept as `journal.plist.unreadable` under `/Library/Application Support/Greed`, so look at Network, Proxies afterwards.
+`uninstall-helper.sh` restores first, then removes the helper's files. `--check` only lists, it changes nothing. If the restore reports that it left a service alone (you or another tool changed that service's proxy settings after Greed set them), the script says so in a WARNING line and still removes the helper: check System Settings, Network, Proxies by hand.
+
+If the helper's saved journal is damaged, the first restore that meets it sets it aside (as `journal.plist.unreadable` under `/Library/Application Support/Greed`) and reports an error, because the journal was the only record of your original proxy settings. Greed remembers that it did this. It then refuses to switch a mode on, or to finish a restore or an uninstall, while any service still has a proxy on 127.0.0.1 at one of Greed's ports (47080 to 47095); the message names the service and the port. Switch that proxy off by hand, or with `sudo sh scripts/greed-restore.sh PORT`, and run the command again: a plain `uninstall-helper.sh` then works. `sudo sh scripts/uninstall-helper.sh --force` skips the failed restore and removes the helper anyway. Either way the uninstall deletes the set-aside copies along with the helper's other files, so look at Network, Proxies afterwards. A journal written by a different version of Greed is left where it is, and the helper says so: the version that wrote it can still use it, and otherwise only `--force` gets past it.
 
 
 ## What to keep
 
-Write each test's result in [docs/DECISIONS.md](DECISIONS.md), the decision table (one row per test, T0 to T14, and the risks R1 to R5 the plan named). The files below are the evidence behind those rows.
+Write each test's result in [docs/DECISIONS.md](DECISIONS.md), the decision table (one row per test, T0 to T14, then the kill -9 matrix and the fresh rollback, and the risks R1 to R5 the plan named). The files below are the evidence behind those rows.
 
 Keep these files together and attach them to any bug report: `greed-baseline.json`, the output of every `kill -9` row, `selftest-T1.json`, `greed-log-T1.jsonl`, every `soak-*.jsonl`, `survey-hotspot-*.json`, the Terminal output of each probe (add `--json` to any probe to get it machine-readable), and a one-line note for each test saying pass or fail with the carrier, iOS version, signal and the phone's location. A log export from the phone at the end:
 

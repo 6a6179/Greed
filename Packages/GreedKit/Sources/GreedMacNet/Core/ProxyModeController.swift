@@ -24,11 +24,54 @@ public final class ProxyModeController: @unchecked Sendable {
 
     public func journalStatus() -> JournalStatus { backends.journal.status() }
 
+    /// True once the last `enable` had written its journal, so a failure after that point is a failed rollback and not a
+    /// refusal to start.
+    public private(set) var startWroteJournal = false
+
+    /// The ports the Mac forwarder can bind: its default and the next 15 (see `LinkForwarder.start`). A journal that was set
+    /// aside cannot say which one Greed wrote, so any of them counts. A local proxy tool on another port (Charles, Clash,
+    /// Proxyman) is not Greed's.
+    static let greedPorts = 47_080..<47_096  // Wire.macForwarderPort and 15 above it
+
+    /// Greed's own proxy: an enabled web, secure web or SOCKS proxy on 127.0.0.1 at one of Greed's ports. Returns that
+    /// "127.0.0.1:port", or nil.
+    static func greedsProxyAddress(_ proxies: [String: PlistValue]?) -> String? {
+        guard let proxies else { return nil }
+        for (enable, host, port) in [("HTTPEnable", "HTTPProxy", "HTTPPort"), ("HTTPSEnable", "HTTPSProxy", "HTTPSPort"), ("SOCKSEnable", "SOCKSProxy", "SOCKSPort")] {
+            if proxies[enable] == .int(1), proxies[host] == .string("127.0.0.1"), case .int(let value)? = proxies[port], greedPorts.contains(value) {
+                return "127.0.0.1:\(value)"
+            }
+        }
+        return nil
+    }
+
+    static func looksLikeGreeds(_ proxies: [String: PlistValue]?) -> Bool { greedsProxyAddress(proxies) != nil }
+
+    /// After a journal was set aside nothing says what Greed wrote, and the live settings may still be Greed's. Until
+    /// someone has looked, an enable would record them as the user's originals and a tunnel would run beside them. This
+    /// refuses while any service still has a proxy on 127.0.0.1, and otherwise marks the quarantine as checked.
+    public func checkQuarantineCleared() throws {
+        guard backends.journal.hasUnacknowledgedQuarantine() else { return }
+        let session = try wrap { try backends.preferences.open() }
+        var stillOn: [String] = []
+        for service in try wrap({ try session.services() }) {
+            let live = try wrap { try session.proxies(of: service.id) }
+            if let address = Self.greedsProxyAddress(live) { stillOn.append("\(service.name) (\(address))") }
+        }
+        guard stillOn.isEmpty else {
+            throw HelperProtocolError(.backendFailure, "an earlier proxy journal was set aside and a proxy on 127.0.0.1 at one of Greed's ports (47080 to 47095) is still on for \(stillOn.joined(separator: ", ")). Turn it off in System Settings > Network > Proxies, or run sudo sh scripts/greed-restore.sh PORT with the port shown, then try again")
+        }
+        try wrap { try backends.journal.acknowledgeQuarantine() }
+    }
+
     public func enable(socksPort: UInt16, extraBypass: [String]) throws {
+        startWroteJournal = false
         // A journal that is still here means an earlier restore did not finish. Writing a new one over it would
         // record Greed's own values as the originals.
         do {
             if try backends.journal.load() != nil { _ = try restore() }
+        } catch let foreign as JournalForeignVersion {
+            throw HelperProtocolError(.backendFailure, foreign.description)
         } catch let unreadable as JournalUnreadable {
             // The live settings may still be Greed's, so they cannot be taken as the user's originals.
             try quarantineUnreadableJournal(unreadable)
@@ -38,6 +81,8 @@ public final class ProxyModeController: @unchecked Sendable {
         } catch {
             throw HelperProtocolError(.backendFailure, "\(error)")
         }
+
+        try checkQuarantineCleared()
 
         guard let global = try wrap({ try backends.store.value(forKey: DynamicStoreKeys.globalIPv4) }),
             global.dictValue?["PrimaryService"]?.stringValue != nil
@@ -64,6 +109,7 @@ public final class ProxyModeController: @unchecked Sendable {
 
         let journal = Journal(bootID: identity.bootID, socksPort: Int(socksPort), createdAt: isoTimestamp(backends.clock.wallClock()), entries: entries)
         try wrap { try backends.journal.writeDurably(journal) }
+        startWroteJournal = true
 
         do {
             for entry in entries { try session.setProxies(entry.applied, of: entry.serviceID) }
@@ -86,13 +132,18 @@ public final class ProxyModeController: @unchecked Sendable {
         let loaded: Journal?
         do {
             loaded = try backends.journal.load()
+        } catch let foreign as JournalForeignVersion {
+            throw HelperProtocolError(.backendFailure, foreign.description)
         } catch let unreadable as JournalUnreadable {
             try quarantineUnreadableJournal(unreadable)
             throw HelperProtocolError(.backendFailure, "the saved proxy settings could not be read, so they were set aside (journal.plist.unreadable). Clear Greed's proxy in System Settings, or run scripts/greed-restore.sh")
         } catch {
             throw HelperProtocolError(.backendFailure, "\(error)")
         }
-        guard let journal = loaded else { return outcome }
+        guard let journal = loaded else {
+            try checkQuarantineCleared()
+            return outcome
+        }
 
         let session = try wrap { try backends.preferences.open() }
         try wrap { try session.lock() }

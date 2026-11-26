@@ -41,6 +41,10 @@ public struct BootRecovery: Equatable, Sendable {
     public var errors: [String]
     /// Services whose proxy settings were left alone because they were changed after Greed wrote them.
     public var leftAlone: [String] = []
+
+    /// What `greedd --restore-and-exit` exits with: 2 when something failed, 3 when the restore finished but some services
+    /// were left as the user changed them (Greed's proxy may still be on there), otherwise 0.
+    public var exitCode: Int32 { !errors.isEmpty ? 2 : (leftAlone.isEmpty ? 0 : 3) }
 }
 
 /// The verb state machine. Every call must come from one serial queue (the server's); it is `@unchecked Sendable`
@@ -70,7 +74,8 @@ public final class HelperService: @unchecked Sendable {
     private var verification: TunnelVerification?
     private var idleTimer: (any ClockTimer)?
     private var retryTimer: (any ClockTimer)?
-    /// The port Greed's system proxy still points at after a restore that did not finish.
+    /// The port Greed's system proxy still points at after a restore or start that did not finish, for the session that
+    /// owned it. Another session never inherits it: it never owned that port.
     private var pendingPort: UInt16?
 
     /// Seconds between attempts to finish a restore that failed; the last value repeats until it works.
@@ -138,6 +143,7 @@ public final class HelperService: @unchecked Sendable {
         }
         idleTimer?.cancel()
         idleTimer = nil
+        pendingPort = nil
         let id = nextSessionID
         nextSessionID += 1
         session = Session(id: id, peer: peer, helloMajor: nil, lastHeartbeat: backends.clock.now())
@@ -199,8 +205,16 @@ public final class HelperService: @unchecked Sendable {
 
     private func scheduleRestoreRetry(reason: RestoreReason, attempt: Int) {
         retryTimer?.cancel()
+        retryTimer = nil
         idleTimer?.cancel()
         idleTimer = nil
+        // A journal another version wrote cannot be read here, so a retry never changes anything. Say so once and let the
+        // helper exit when idle; enable, tunnel.up and a plain uninstall keep refusing with the specific message.
+        if backends.journal.hasForeignVersion() {
+            log("the proxy journal was written by a different version of Greed; not retrying")
+            armIdleTimer()
+            return
+        }
         let delays = Self.restoreRetryDelays
         let delay = delays[min(attempt, delays.count - 1)]
         log("proxy settings are still not restored; retrying in \(Int(delay)) s")
@@ -220,7 +234,7 @@ public final class HelperService: @unchecked Sendable {
     }
 
     private func armIdleTimer() {
-        guard let idle = config.idleExit, session == nil, retryTimer == nil, !journalPending() else { return }
+        guard let idle = config.idleExit, session == nil, retryTimer == nil, !journalPending() || backends.journal.hasForeignVersion() else { return }
         idleTimer?.cancel()
         idleTimer = backends.clock.schedule(after: idle) { [weak self] in
             guard let self, self.session == nil else { return }
@@ -251,6 +265,11 @@ public final class HelperService: @unchecked Sendable {
             return reply(id, HelperResult(helperVersion: HelperProtocolInfo.version, protocolMajor: HelperProtocolInfo.major, compatible: compatible, state: snapshot()))
 
         case .status:
+            // The store watch may not have fired yet (right after wake), and `verification` is otherwise from tunnel.up.
+            if mode == .tunnel {
+                conflicts = tunnel.currentConflicts()
+                if let fresh = tunnel.currentVerification() { verification = fresh }
+            }
             return reply(id, HelperResult(helperVersion: HelperProtocolInfo.version, protocolMajor: HelperProtocolInfo.major, state: snapshot()))
 
         case .ping:
@@ -267,6 +286,7 @@ public final class HelperService: @unchecked Sendable {
 
         case .proxyEnable(let params):
             if let refusal = gateMutation(id, session: current, port: params.socksPort) { return refusal }
+            pendingPort = nil
             do {
                 try proxy.enable(socksPort: params.socksPort, extraBypass: params.extraBypass)
                 mode = .proxy
@@ -274,7 +294,12 @@ public final class HelperService: @unchecked Sendable {
                 forgetLastRestore()
                 return reply(id, HelperResult(state: snapshot()))
             } catch {
-                if journalPending() { noteFailedStart(error) }
+                // Only a rollback that did not finish is a failed start. A refusal because an earlier journal could not
+                // be restored started nothing; its own retry is already running.
+                if proxy.startWroteJournal, journalPending() {
+                    pendingPort = params.socksPort
+                    noteFailedStart(error)
+                }
                 return failure(id, error)
             }
 
@@ -288,6 +313,7 @@ public final class HelperService: @unchecked Sendable {
             do {
                 // Old system-proxy settings from an earlier run would otherwise stay on beside the tunnel.
                 if journalPending() { try proxy.restore() }
+                try proxy.checkQuarantineCleared()
                 let generation = tunnel.nextGeneration
                 let info = try tunnel.up(socksPort: params.socksPort) { [weak self] status in
                     guard let self else { return }
@@ -300,7 +326,8 @@ public final class HelperService: @unchecked Sendable {
                 verification = info.verification
                 return reply(id, HelperResult(state: snapshot()))
             } catch {
-                if journalPending() { noteFailedStart(error) }
+                // The tunnel writes no proxy journal, so a journal still here is the leftover one that could not be
+                // restored; the retry already armed for it keeps going.
                 return failure(id, error)
             }
 

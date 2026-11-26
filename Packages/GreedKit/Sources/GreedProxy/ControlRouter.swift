@@ -72,7 +72,8 @@ public struct ControlRouter: Sendable {
                 keepalive: phone.keepalive, lastSuspensionGapSeconds: snap.lastSuspensionGapSeconds,
                 suspensionCount: snap.suspensionCount, egressPolicy: snap.lab.egressPolicy, cellular: snap.cellular,
                 hotspotActive: phone.hotspotActive, labMode: provider.labMode, lanAccess: snap.security.lanAccess,
-                bundleID: phone.bundleID, signingExpiry: phone.signingExpiry, backgroundModes: phone.backgroundModes
+                bundleID: phone.bundleID, signingExpiry: phone.signingExpiry, backgroundModes: phone.backgroundModes,
+                profileExpiry: phone.profileExpiry, certificateExpiry: phone.certificateExpiry
             )))
 
         case .survey:

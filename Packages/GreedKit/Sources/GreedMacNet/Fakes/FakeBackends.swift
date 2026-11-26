@@ -412,8 +412,14 @@ final class FakeProxySession: ProxyPreferencesSession {
 public final class FakeJournalStore: JournalStoring, @unchecked Sendable {
     private let log: OperationLog
     private let state = Guarded<(journal: Journal?, unreadable: Bool, failWrite: Bool, quarantined: Bool)>((nil, false, false, false))
+    private let unacknowledged = Guarded<Bool>(false)
+    private let foreignVersion = Guarded<Int?>(nil)
 
     public init(log: OperationLog) { self.log = log }
+
+    /// Another format version's journal: present, left in place, never readable.
+    public func makeForeignVersion(_ version: Int = 99) { foreignVersion.with { $0 = version } }
+    public func hasForeignVersion() -> Bool { foreignVersion.with { $0 != nil } }
 
     public var stored: Journal? { state.with { $0.journal } }
     public func setStored(_ journal: Journal?) { state.with { $0.journal = journal } }
@@ -422,6 +428,7 @@ public final class FakeJournalStore: JournalStoring, @unchecked Sendable {
 
     public func load() throws -> Journal? {
         log.record("journal.load")
+        if let version = foreignVersion.with({ $0 }) { throw JournalForeignVersion(version: version) }
         return try state.with { s in
             if s.unreadable { throw JournalUnreadable("journal is corrupt") }
             return s.journal
@@ -429,7 +436,7 @@ public final class FakeJournalStore: JournalStoring, @unchecked Sendable {
     }
 
     public func status() -> JournalStatus {
-        state.with { s in JournalStatus(present: s.journal != nil || s.unreadable, serviceCount: s.journal?.entries.count ?? 0) }
+        state.with { s in JournalStatus(present: s.journal != nil || s.unreadable || foreignVersion.with { $0 != nil }, serviceCount: s.journal?.entries.count ?? 0) }
     }
 
     public func writeDurably(_ journal: Journal) throws {
@@ -453,6 +460,14 @@ public final class FakeJournalStore: JournalStoring, @unchecked Sendable {
     public func quarantine() throws {
         log.record("journal.quarantine")
         state.with { $0.journal = nil; $0.unreadable = false; $0.quarantined = true }
+        unacknowledged.with { $0 = true }
+    }
+
+    public func hasUnacknowledgedQuarantine() -> Bool { unacknowledged.with { $0 } }
+
+    public func acknowledgeQuarantine() throws {
+        log.record("journal.acknowledge")
+        unacknowledged.with { $0 = false }
     }
 }
 

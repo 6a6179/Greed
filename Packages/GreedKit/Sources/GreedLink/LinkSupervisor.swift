@@ -68,6 +68,9 @@ public struct LinkSnapshot: Sendable, Equatable, Codable {
     public var lan = LanStatus.disabled
     /// Hotspot and bypass warnings, computed from the phone's last status and the interface counters.
     public var warnings: [LinkWarning] = []
+    /// The attached device `phone` was read from, or nil when there is no status or it came over the LAN. A status is only
+    /// ever tied to a device through this, never through `selectedUDID`, which can already name another phone.
+    public var phoneUDID: String?
 
     public var isSimulator: Bool { phone?.isSimulator ?? false }
 }
@@ -88,6 +91,10 @@ public actor LinkSupervisor {
     private var preferredUDID: String?
     private var usbmuxReachable = false
     private var tracker = HealthTracker()
+    /// Where `tracker`'s outcomes come from: a USB device's UDID or "lan". A different source starts a fresh tracker.
+    private var trackedSource: String?
+    private var statusUDID: String?
+    private static let lanSource = "lan"
     private var lastProbeAt: Date?
     private var lastProbeMilliseconds: Double?
     private var subscribers: [Int: AsyncStream<LinkSnapshot>.Continuation] = [:]
@@ -154,6 +161,8 @@ public actor LinkSupervisor {
         settled = false
         usbmuxReachable = false
         tracker = HealthTracker()
+        trackedSource = nil
+        statusUDID = nil
         lastProbeAt = nil
         lastProbeMilliseconds = nil
         linkKind = .none
@@ -195,13 +204,20 @@ public actor LinkSupervisor {
             warnings: LinkWarnings.compute(
                 phone: tracker.status, link: linkKind, lanEnabled: configuration.lan.enabled, bypassedBytes: lanStatus.bypassedBytes,
                 bypassWindowMinutes: lanStatus.bypassWindowMinutes
-            )
+            ),
+            phoneUDID: tracker.status == nil ? nil : statusUDID
         )
     }
 
     /// Chooses the device to use (nil goes back to automatic selection) and re-probes at once.
     public func selectDevice(udid: String?) {
         preferredUDID = udid
+        // The last status belongs to the phone that sent it; it must not be shown for the one chosen now.
+        if let source = trackedSource, source != Self.lanSource, selectedDevice()?.serialNumber != source {
+            tracker = HealthTracker()
+            trackedSource = nil
+            statusUDID = nil
+        }
         wakeup.signal()
     }
 
@@ -262,7 +278,9 @@ public actor LinkSupervisor {
             await rebindForwarderIfFailed()
             let device = selectedDevice()
             var outcome = ProbeOutcome.noDevice
+            var source: String?
             if let device {
+                source = device.serialNumber
                 dialTarget.value = .usb(device.deviceID)
                 linkKind = .usb
                 let probe = PhoneProbe(
@@ -271,16 +289,17 @@ public actor LinkSupervisor {
                 )
                 let started = ContinuousClock.now
                 outcome = await probe.probe()
+                // stop() landed during the probe: its reset state must not be overwritten.
+                if Task.isCancelled { break }
                 let elapsed = started.duration(to: .now)
                 lastProbeMilliseconds = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
                 lastProbeAt = Date()
-                // stop() landed during the probe: its reset state must not be overwritten.
-                if Task.isCancelled { break }
                 // The device may have changed while the probe ran; its answer then says nothing about the new one.
                 if selectedDevice()?.deviceID != device.deviceID { continue }
             } else if let lanState, configuration.lan.enabled, usbAvailability() == .absent {
                 // Nil means USB came back while the LAN was probed; the loop starts over on the USB path.
                 guard let found = await lanCycle(lanState) else { continue }
+                source = Self.lanSource
                 if Task.isCancelled { break }
                 outcome = found
             } else {
@@ -288,7 +307,13 @@ public actor LinkSupervisor {
                 linkKind = .none
                 lastProbeMilliseconds = nil
             }
+            // One phone's last status must not be shown (or remembered) for another phone or for the other link.
+            if source != trackedSource {
+                tracker = HealthTracker()
+                trackedSource = source
+            }
             tracker.record(outcome)
+            statusUDID = tracker.status == nil ? nil : device?.serialNumber
             forwarder.setFastReject(!tracker.state.phoneIsServing)
             lanState?.notePhone(tracker.status)
             if let device, case .status(let status) = outcome, let lanState { await refreshPairing(lanState, device: device, status: status) }
@@ -381,18 +406,31 @@ public actor LinkSupervisor {
         if snap.phase == .failed { forwarder.stop() }
         // stop() cancels the listener asynchronously, so the old port can be busy for a moment. The helper's proxy
         // settings and the tunnel point at this exact port, so it is worth waiting for rather than taking the next one.
+        // stop() may land during any wait or bind below. Whatever a late bind produced must not outlive it: nothing else
+        // would tear that listener down, and the next start() would fail with alreadyStarted.
         for attempt in 0..<10 {
+            if Task.isCancelled || !started { return }
             if let bound = try? await forwarder.start(preferredPort: wanted, portAttempts: 1) {
+                if Task.isCancelled || !started {
+                    forwarder.stop()
+                    return
+                }
                 lastBoundPort = bound
                 publish()
                 return
             }
-            if Task.isCancelled || !started { return }
-            try? await Task.sleep(for: .milliseconds(100 * (attempt + 1)))
+            do { try await Task.sleep(for: .milliseconds(100 * (attempt + 1))) } catch { return }
         }
         // The port is not coming back: any free one is better than none. The helper notices the change (its port
         // ownership check fails) and restores the network.
-        if let bound = try? await forwarder.start(preferredPort: wanted) { lastBoundPort = bound }
+        if Task.isCancelled || !started { return }
+        if let bound = try? await forwarder.start(preferredPort: wanted) {
+            if Task.isCancelled || !started {
+                forwarder.stop()
+                return
+            }
+            lastBoundPort = bound
+        }
         publish()
     }
 

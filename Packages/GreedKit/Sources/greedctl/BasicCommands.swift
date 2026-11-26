@@ -50,6 +50,12 @@ enum BasicCommands {
         return status.apiVersion == Wire.apiVersion ? 0 : 1
     }
 
+    /// " (profile <date>, certificate <date>)", with whichever of the two the phone reported.
+    private static func signingParts(_ s: StatusResponse) -> String {
+        let parts = [s.profileExpiry.map { "profile \($0)" }, s.certificateExpiry.map { "certificate \($0)" }].compactMap { $0 }
+        return parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))"
+    }
+
     static func summary(_ s: StatusResponse) -> String {
         var lines = [
             "app          \(s.appVersion) (\(s.gitSHA))  api \(s.apiVersion)\(s.apiVersion == Wire.apiVersion ? "" : "  MISMATCH, this Mac speaks \(Wire.apiVersion)")",
@@ -63,7 +69,7 @@ enum BasicCommands {
             "hotspot      \(s.hotspotActive ? "ACTIVE" : "off")   LAN access \(s.lanAccess.rawValue)",
             "suspensions  \(s.suspensionCount)\(s.lastSuspensionGapSeconds.map { "  last gap \(String(format: "%.1f", $0)) s" } ?? "")",
             "keepalive    hold \(s.keepalive.foregroundHold.phase.rawValue)  audio \(s.keepalive.silentAudio.phase.rawValue)  location \(s.keepalive.location.phase.rawValue)",
-            "signing      \(s.signingExpiry ?? "no embedded profile")   background modes \(s.backgroundModes.isEmpty ? "none" : s.backgroundModes.joined(separator: ","))",
+            "signing      \(s.signingExpiry ?? "no embedded profile")\(signingParts(s))   background modes \(s.backgroundModes.isEmpty ? "none" : s.backgroundModes.joined(separator: ","))",
         ]
         if s.hotspotActive { lines.append("WARNING: Personal Hotspot is on; see device test T8 before trusting these numbers") }
         return lines.joined(separator: "\n")

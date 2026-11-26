@@ -51,8 +51,16 @@ public final class HelperSocketServer: @unchecked Sendable {
         acceptSource = source
     }
 
-    public func stop() {
-        acceptSource?.cancel()
+    /// - Parameter listenerReleased: runs once the accept source has let go of the listening descriptor. Whoever owns
+    ///   that descriptor must not close it before then: a number that is reused while a dispatch source still watches it
+    ///   can leave the next source on that number without events.
+    public func stop(listenerReleased: (@Sendable () -> Void)? = nil) {
+        if let acceptSource {
+            if let listenerReleased { acceptSource.setCancelHandler(handler: listenerReleased) }
+            acceptSource.cancel()
+        } else {
+            listenerReleased?()
+        }
         acceptSource = nil
         closeConnection()
     }

@@ -254,7 +254,9 @@ public struct CellularStatus: Codable, Sendable, Equatable {
 }
 
 /// Body of `GET /greed/v1/status`. The Mac refuses a phone whose `apiVersion` differs from `Wire.apiVersion`.
-/// `signingExpiry` is an ISO 8601 UTC timestamp read from the embedded provisioning profile, null when there is none.
+/// `signingExpiry` is an ISO 8601 UTC timestamp: the earlier of the embedded provisioning profile's expiry and every
+/// signing certificate's, null when there is no profile. `profileExpiry` and `certificateExpiry` are the two separate
+/// dates (absent when unknown); an older reader ignores them.
 /// `lastSuspensionGapSeconds` is null until a suspension has been seen.
 public struct StatusResponse: Codable, Sendable, Equatable {
     public var apiVersion: Int
@@ -279,6 +281,8 @@ public struct StatusResponse: Codable, Sendable, Equatable {
     public var bundleID: String
     public var signingExpiry: String?
     public var backgroundModes: [String]
+    public var profileExpiry: String?
+    public var certificateExpiry: String?
 
     public init(
         apiVersion: Int = Wire.apiVersion, appVersion: String, gitSHA: String, instanceID: String,
@@ -286,7 +290,8 @@ public struct StatusResponse: Codable, Sendable, Equatable {
         sessions: SessionCounts, bytesUp: UInt64, bytesDown: UInt64, keepalive: KeepaliveStatus,
         lastSuspensionGapSeconds: Double?, suspensionCount: Int, egressPolicy: EgressPolicy,
         cellular: CellularStatus, hotspotActive: Bool, labMode: Bool, lanAccess: LanAccess,
-        bundleID: String, signingExpiry: String?, backgroundModes: [String]
+        bundleID: String, signingExpiry: String?, backgroundModes: [String],
+        profileExpiry: String? = nil, certificateExpiry: String? = nil
     ) {
         self.apiVersion = apiVersion
         self.appVersion = appVersion
@@ -310,12 +315,14 @@ public struct StatusResponse: Codable, Sendable, Equatable {
         self.bundleID = bundleID
         self.signingExpiry = signingExpiry
         self.backgroundModes = backgroundModes
+        self.profileExpiry = profileExpiry
+        self.certificateExpiry = certificateExpiry
     }
 
     private enum CodingKeys: String, CodingKey {
         case apiVersion, appVersion, gitSHA, instanceID, isSimulator, uptimeSeconds, appState, listener, sessions
         case bytesUp, bytesDown, keepalive, lastSuspensionGapSeconds, suspensionCount, egressPolicy, cellular
-        case hotspotActive, labMode, lanAccess, bundleID, signingExpiry, backgroundModes
+        case hotspotActive, labMode, lanAccess, bundleID, signingExpiry, backgroundModes, profileExpiry, certificateExpiry
     }
 
     /// Writes explicit nulls for the two optional top-level fields so the key is always present.
@@ -343,6 +350,8 @@ public struct StatusResponse: Codable, Sendable, Equatable {
         try c.encode(bundleID, forKey: .bundleID)
         try c.encode(signingExpiry, forKey: .signingExpiry)
         try c.encode(backgroundModes, forKey: .backgroundModes)
+        try c.encodeIfPresent(profileExpiry, forKey: .profileExpiry)
+        try c.encodeIfPresent(certificateExpiry, forKey: .certificateExpiry)
     }
 }
 

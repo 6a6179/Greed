@@ -177,6 +177,34 @@ struct ControlModelTests {
         #expect(withoutNulls == Self.status)
     }
 
+    @Test func theTwoSeparateSigningDatesAreOptionalAndUnknownKeysAreIgnored() throws {
+        var s = Self.status
+        s.signingExpiry = "2030-01-01T00:00:00Z"
+        s.profileExpiry = "2030-01-08T00:00:00Z"
+        s.certificateExpiry = "2030-01-01T00:00:00Z"
+        let json = try JSONSerialization.jsonObject(with: Data(GreedJSON.encode(s))) as! [String: Any]
+        #expect(json["profileExpiry"] as? String == "2030-01-08T00:00:00Z")
+        #expect(json["certificateExpiry"] as? String == "2030-01-01T00:00:00Z")
+        #expect(try GreedJSON.decode(StatusResponse.self, from: GreedJSON.encode(s)) == s)
+        #expect(Wire.apiVersion == 1, "the optional fields do not change the API version")
+
+        // A body from a build that predates the fields decodes, with both nil.
+        var old = json
+        old["profileExpiry"] = nil
+        old["certificateExpiry"] = nil
+        let oldDecoded = try GreedJSON.decode(StatusResponse.self, from: Array(JSONSerialization.data(withJSONObject: old)))
+        #expect(oldDecoded.profileExpiry == nil && oldDecoded.certificateExpiry == nil)
+        #expect(oldDecoded.signingExpiry == "2030-01-01T00:00:00Z")
+
+        // And a body with a key this build has never heard of decodes too.
+        var future = json
+        future["somethingNewerStill"] = ["a": 1]
+        #expect(try GreedJSON.decode(StatusResponse.self, from: Array(JSONSerialization.data(withJSONObject: future))) == s)
+        // Without a profile the two keys are simply absent.
+        let none = try JSONSerialization.jsonObject(with: Data(GreedJSON.encode(Self.status))) as! [String: Any]
+        #expect(none["profileExpiry"] == nil && none["certificateExpiry"] == nil)
+    }
+
     @Test func configRoundTripsAndDefaults() throws {
         for lab in [LabConfig.deviceDefault, .simulatorDefault] {
             #expect(try GreedJSON.decode(LabConfig.self, from: GreedJSON.encode(lab)) == lab)

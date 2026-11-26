@@ -33,7 +33,7 @@ extension AppModel {
         // The helper keeps the record on disk until the next mode starts, so it would come back at every launch.
         let defaults = UserDefaults.standard
         guard defaults.string(forKey: Self.shownRestoreKey) != record.at else { return }
-        post(NoticeFactory.restoredByHelper(record, mode: record.report.tunnelTornDown ? .fullTunnel : .systemProxy))
+        post(NoticeFactory.restoredByHelper(record, mode: RestoredMode.infer(from: record.report)))
         defaults.set(record.at, forKey: Self.shownRestoreKey)
     }
 
@@ -129,7 +129,7 @@ extension AppModel {
                 case .refused(let why):
                     // The helper is up and would not delete the only record of the original proxy settings. Asking for a
                     // password to run the script would not change that, so stop and say why.
-                    helperOperation = .failed("The helper said: \(why). Close System Settings and try again, or restore them with scripts/greed-restore.sh. If the saved settings are damaged, run sudo sh scripts/uninstall-helper.sh --force in Terminal.")
+                    helperOperation = .failed(NoticeFactory.uninstallRefused(why))
                     return
                 case .unreachable:
                     break

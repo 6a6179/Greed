@@ -37,6 +37,8 @@ public final class PhoneController {
     public private(set) var deviceSleepCount = 0
     public private(set) var suspensions: [SuspensionRecord] = []
     public private(set) var hotspotActive = false
+    /// Reads the interface counters. Tests replace it with a slow one to stop the controller during a sample.
+    @ObservationIgnored public var hotspotSampler: @Sendable () async -> Bool = { await PhoneController.sampleHotspot() }
     public private(set) var warnings: [PhoneWarning] = []
     public private(set) var appState: AppState = .unknown
     public private(set) var lab: LabConfig
@@ -111,7 +113,8 @@ public final class PhoneController {
         let fields = PhoneStatusFields(
             appVersion: environment.appVersion, gitSHA: environment.gitSHA, isSimulator: environment.isSimulator,
             appState: .unknown, keepalive: KeepaliveStatus(), hotspotActive: false, bundleID: environment.signing.bundleID,
-            signingExpiry: environment.signing.signingExpiry, backgroundModes: environment.signing.backgroundModes
+            signingExpiry: environment.signing.signingExpiry, backgroundModes: environment.signing.backgroundModes,
+            profileExpiry: environment.signing.profileExpiry, certificateExpiry: environment.signing.certificateExpiry
         )
         let provider = PhoneControlProvider(log: log, fields: fields, labMode: environment.launch.labMode)
         self.provider = provider
@@ -390,7 +393,7 @@ public final class PhoneController {
             ingest(snapshot)
             deadMan.beat(now: MonotonicClock.continuousSeconds())
             if beats % 5 == 0 {
-                let sampled = await Self.sampleHotspot()
+                let sampled = await hotspotSampler()
                 // stop() landed during the sample and already cleared the state; a stale value must not come back.
                 if Task.isCancelled { return }
                 hotspotActive = sampled
@@ -468,7 +471,8 @@ public final class PhoneController {
         provider.setFields(PhoneStatusFields(
             appVersion: environment.appVersion, gitSHA: environment.gitSHA, isSimulator: isSimulator, appState: appState,
             keepalive: keepalive.status, hotspotActive: hotspotActive, bundleID: signing.bundleID,
-            signingExpiry: signing.signingExpiry, backgroundModes: signing.backgroundModes
+            signingExpiry: signing.signingExpiry, backgroundModes: signing.backgroundModes,
+            profileExpiry: signing.profileExpiry, certificateExpiry: signing.certificateExpiry
         ))
     }
 
@@ -483,6 +487,8 @@ public final class PhoneController {
         inputs.keepalive = keepalive.status
         inputs.lowPowerMode = journal.lowPowerMode
         inputs.signingDaysRemaining = signing.daysUntilExpiry()
+        inputs.signingEndsAt = signing.effectiveExpiryDate
+        inputs.signingUnreadableCertificates = signing.profile?.unreadableCertificates ?? 0
         if let last = suspensions.last, Date().timeIntervalSince(last.at) < Self.recentSuspensionWindow {
             inputs.recentSuspensionSeconds = last.gapSeconds
         }

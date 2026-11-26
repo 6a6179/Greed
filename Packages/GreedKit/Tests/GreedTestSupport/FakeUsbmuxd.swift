@@ -108,42 +108,39 @@ public final class FakeUsbmuxd: @unchecked Sendable {
 
     /// A device appears: every Listen subscriber hears `Attached`.
     public func attach(_ device: Device) {
-        let listeners = state.withLock { s -> [Int32] in
+        // Written under the lock, here and below: a subscriber leaves `listeners` under this lock before its descriptor is
+        // closed, so a number in the set is still that subscriber's. A snapshot written to later could be a number some
+        // other socket in the test run has been given since.
+        state.withLock { s in
             s.devices[device.deviceID] = device
-            return Array(s.listeners)
+            broadcast(Self.attachedPlist(device), to: Array(s.listeners))
         }
-        broadcast(Self.attachedPlist(device), to: listeners)
     }
 
     /// The device goes away: subscribers hear `Detached` and every stream to it is cut.
     public func detach(deviceID: Int) {
-        let (listeners, doomed) = state.withLock { s -> ([Int32], [Stream]) in
+        state.withLock { s in
             s.devices[deviceID] = nil
-            return (Array(s.listeners), s.streams.values.filter { $0.deviceID == deviceID })
+            for stream in s.streams.values where stream.deviceID == deviceID { stream.abort() }
+            broadcast(.dictionary(["DeviceID": .integer(deviceID), "MessageType": .string("Detached")]), to: Array(s.listeners))
         }
-        for stream in doomed { stream.abort() }
-        broadcast(.dictionary(["DeviceID": .integer(deviceID), "MessageType": .string("Detached")]), to: listeners)
     }
 
     /// Announces that the device finished pairing (what usbmuxd sends once the user taps Trust).
     public func announcePaired(deviceID: Int) {
-        let listeners = state.withLock { Array($0.listeners) }
-        broadcast(.dictionary(["DeviceID": .integer(deviceID), "MessageType": .string("Paired")]), to: listeners)
+        state.withLock { s in
+            broadcast(.dictionary(["DeviceID": .integer(deviceID), "MessageType": .string("Paired")]), to: Array(s.listeners))
+        }
     }
 
     /// Cuts every Listen subscription without touching devices, like a usbmuxd restart would.
     public func dropListeners() {
-        let listeners = state.withLock { s -> [Int32] in
-            let all = Array(s.listeners)
-            return all
-        }
-        for fd in listeners { shutdown(fd, SHUT_RDWR) }
+        state.withLock { s in for fd in s.listeners { shutdown(fd, SHUT_RDWR) } }
     }
 
     /// Cuts every stream, leaving the devices attached.
     public func dropStreams() {
-        let doomed = state.withLock { Array($0.streams.values) }
-        for stream in doomed { stream.abort() }
+        state.withLock { s in for stream in s.streams.values { stream.abort() } }
     }
 
     // MARK: Lifecycle
@@ -173,6 +170,8 @@ public final class FakeUsbmuxd: @unchecked Sendable {
             throw POSIXError(code)
         }
         chmod(socketPath, 0o600)
+        // A connection that goes away between poll() and accept() must not leave the accept thread blocked for ever.
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         state.withLock {
             $0.running = true
             $0.listenFD = fd
@@ -182,12 +181,13 @@ public final class FakeUsbmuxd: @unchecked Sendable {
 
     /// Stops accepting, cuts every connection and removes the socket file. `start()` can be called again.
     public func stop() {
-        let (clients, streams) = state.withLock { s -> ([Int32], [Stream]) in
+        // Inside the lock: a serving thread leaves `clientFDs` and a pump leaves `streams` under this lock before closing
+        // its descriptors, so everything listed here is still open and a shutdown cannot land on a reused number.
+        state.withLock { s in
             s.running = false
-            return (Array(s.clientFDs), Array(s.streams.values))
+            for stream in s.streams.values { stream.abort() }
+            for fd in s.clientFDs { shutdown(fd, SHUT_RDWR) }
         }
-        for stream in streams { stream.abort() }
-        for fd in clients { shutdown(fd, SHUT_RDWR) }
         unlink(socketPath)
     }
 
@@ -200,13 +200,12 @@ public final class FakeUsbmuxd: @unchecked Sendable {
             guard ready > 0 else { continue }
             let client = accept(listenFD, nil, nil)
             guard client >= 0 else { continue }
+            // The listener is non-blocking (see start()); the accepted socket inherits that and must not keep it.
+            _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) & ~O_NONBLOCK)
             var on: Int32 = 1
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             _ = state.withLock { $0.clientFDs.insert(client) }
-            Thread.detachNewThread { [self] in
-                serve(client)
-                _ = state.withLock { $0.clientFDs.remove(client) }
-            }
+            Thread.detachNewThread { [self] in serve(client) }
         }
         close(listenFD)
     }
@@ -215,7 +214,14 @@ public final class FakeUsbmuxd: @unchecked Sendable {
 
     private func serve(_ fd: Int32) {
         var handedOff = false
-        defer { if !handedOff { close(fd) } }
+        defer {
+            // Out of the set before the number is given back. A descriptor handed to a stream left the set when the stream
+            // was registered; by now its number may be a new client's, so it is not touched here.
+            if !handedOff {
+                _ = state.withLock { $0.clientFDs.remove(fd) }
+                close(fd)
+            }
+        }
         guard let (tag, request) = readRequest(fd) else { return }
         let type = request["MessageType"]?.stringValue ?? ""
         switch type {
@@ -294,6 +300,8 @@ public final class FakeUsbmuxd: @unchecked Sendable {
             s.nextStream += 1
             s.streams[stream.id] = stream
             s.counters.activeStreams += 1
+            // From here stop() reaches the client side through the stream, and the pump may close it at any moment.
+            s.clientFDs.remove(stream.a)
         }
         return stream
     }

@@ -3,6 +3,7 @@ import Foundation
 import GreedProtocol
 import GreedSupport
 import Network
+import Synchronization
 
 /// Per-connection state. It is not `Sendable`: it is created, read and mutated only on the engine's queue.
 final class Session {
@@ -297,11 +298,11 @@ extension ProxyEngine {
     // MARK: Proxy requests
 
     /// The guard in force for a target, honouring the test-only port exemption.
-    func guardVerdict(port: UInt16, session: Session? = nil, _ check: (TargetGuard) -> TargetGuard.Verdict) -> TargetGuard.Verdict {
+    func guardVerdict(port: UInt16, session: Session? = nil, viaCellular: Bool = false, _ check: (TargetGuard) -> TargetGuard.Verdict) -> TargetGuard.Verdict {
         guard let config, !testing.guardExemptPorts.contains(port) else { return .allow }
         var prefixes = nat64.learnedPrefixes
         if let delivered = session?.deliveredPrefix, !prefixes.contains(delivered) { prefixes.append(delivered) }
-        let guardian = TargetGuard(enabled: config.security.targetGuardEnabled, nat64Prefixes: prefixes, suspectUnknownNAT64: session?.nat64Unknown ?? false)
+        let guardian = TargetGuard(enabled: config.security.targetGuardEnabled, nat64Prefixes: prefixes, suspectUnknownNAT64: (session?.nat64Unknown ?? false) && viaCellular)
         return check(guardian)
     }
 
@@ -320,7 +321,9 @@ extension ProxyEngine {
         s.deadline = Self.now() + Self.nanos(limits.connectTimeout + 1)
         // A name may resolve to a NAT64-synthesised private address. The post-connect guard can only recognise that
         // with the carrier's prefix in hand, so a name waits for discovery (cached after the first answer).
-        if case .domain = request.target.host, !cellular.status.supportsIPv4 {
+        // Only a cellular path that is up and has no IPv4 can be NAT64; anything else (no cellular, Wi-Fi, the simulator)
+        // reaches names natively and has nothing to discover.
+        if case .domain = request.target.host, cellular.status.status == .satisfied, !cellular.status.supportsIPv4 {
             // Until a prefix is in hand the post-connect guard cannot see through a carrier synthesis.
             s.nat64Unknown = true
             if let index = cellular.interfaceIndex {
@@ -384,7 +387,15 @@ extension ProxyEngine {
                 }
             }
         case .gai:
+            // getaddrinfo cannot be cancelled and has no timer: without this, the wait is bounded only by the session's
+            // first deadline, and the dial then gets a whole new budget on top of it.
+            let answered = OneShot()
+            queue.asyncAfter(deadline: .now() + limits.synthesisTimeout) { [weak self] in
+                guard answered.claim() else { return }
+                self?.assumeIsolated { $0.gather(id, v4, rest) }
+            }
             synthesizer.synthesize(v4, queue: queue) { [weak self] addresses in
+                guard answered.claim() else { return }
                 self?.assumeIsolated { engine in
                     if addresses.isEmpty { engine.gather(id, v4, rest) } else { engine.startDial(id, synthesized: Array(addresses.prefix(2))) }
                 }
@@ -428,7 +439,10 @@ extension ProxyEngine {
 
         case .connected(let upstream, let info):
             // Before any success reply or payload byte: where did the name really resolve to?
-            let remoteVerdict: TargetGuard.Verdict = guardVerdict(port: request.target.port, session: s) { guardian in
+            // The synthesis heuristic only applies to a connection that really used the cellular interface: an address that
+            // reached the app over Wi-Fi is native, whatever its low 32 bits look like.
+            let viaCellular = info.interfaceType == "cellular" || (info.interfaceName != nil && info.interfaceName == cellular.status.interfaceName)
+            let remoteVerdict: TargetGuard.Verdict = guardVerdict(port: request.target.port, session: s, viaCellular: viaCellular) { guardian in
                 guard guardian.enabled else { return .allow }
                 guard let remote = info.remoteAddress else { return .deny(.localName) }
                 return guardian.evaluate(address: remote)
@@ -492,4 +506,14 @@ extension ProxyEngine {
         if strategyChanged { nat64.invalidate() }
         emit(.labConfig(lab))
     }
+}
+
+/// Whichever of two competing callbacks claims it first acts; the other does nothing.
+private final class OneShot: Sendable {
+    private let taken = Mutex(false)
+    func claim() -> Bool { taken.withLock { value in
+        if value { return false }
+        value = true
+        return true
+    } }
 }

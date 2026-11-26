@@ -28,16 +28,27 @@ enum RawOrigin {
         }
         let port = UInt16(bigEndian: addr.sin_port)
         let stopped = Mutex(false)
-        let origin = LocalOrigin(port: port, behavior: behavior, stopper: {
-            stopped.withLock { $0 = true }
-            shutdown(fd, SHUT_RDWR)
-            close(fd)
-        })
+        // The accept thread owns the listener and is the only one that closes it. Closing it from another thread would
+        // leave this thread calling accept() on a number that may already belong to some other socket in the test run.
+        let origin = LocalOrigin(port: port, behavior: behavior, stopper: { stopped.withLock { $0 = true } })
 
+        // Non-blocking, so a connection that goes away between poll() and accept() cannot park the thread in accept().
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
         let thread = Thread {
+            defer { close(fd) }
             while true {
+                var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&descriptor, 1, 50)
+                if stopped.withLock({ $0 }) { return }
+                guard ready > 0 else { continue }
                 let client = accept(fd, nil, nil)
-                if client < 0 { return }
+                if client < 0 { continue }
+                // The accepted socket inherits the listener's non-blocking flag; the workers use blocking reads and writes.
+                _ = fcntl(client, F_SETFL, fcntl(client, F_GETFL) & ~O_NONBLOCK)
+                // The proxy may hang up while this side is still writing; that must be EPIPE here, not a SIGPIPE that ends
+                // the whole test process.
+                var on: Int32 = 1
+                setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
                 origin.update { $0.accepted += 1; $0.open += 1 }
                 let worker = Thread {
                     serve(client, origin, behavior)

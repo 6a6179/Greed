@@ -24,6 +24,16 @@ public struct JournalUnreadable: Error, CustomStringConvertible, Sendable {
     public var description: String { reason }
 }
 
+/// The journal was written by another format version of Greed (a downgrade). It is not corrupt, so it stays where it is
+/// for that build, and retrying here will never help.
+public struct JournalForeignVersion: Error, CustomStringConvertible, Sendable {
+    public var version: Int
+    public init(version: Int) { self.version = version }
+    public var description: String {
+        "the saved proxy settings were written by a different version of Greed (format \(version)) and were left in place. Run the Greed version that wrote them, or remove them with uninstall-helper.sh --force"
+    }
+}
+
 public struct Journal: Equatable, Sendable {
     public static let currentVersion = 1
 

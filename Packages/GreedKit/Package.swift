@@ -53,7 +53,7 @@ let package = Package(
             dependencies: ["GreedMacNet", "GreedHelperProtocol", "GreedMacShims", "greedd"],
             swiftSettings: strict
         ),
-        .testTarget(name: "GreedProtocolTests", dependencies: ["GreedProtocol", "GreedSupport"], swiftSettings: strict),
+        .testTarget(name: "GreedProtocolTests", dependencies: ["GreedProtocol", "GreedSupport", "GreedTestSupport"], swiftSettings: strict),
         .testTarget(name: "GreedProxyTests", dependencies: ["GreedProxy", "GreedTestSupport"], swiftSettings: strict),
         .testTarget(
             name: "GreedLinkTests",

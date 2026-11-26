@@ -90,6 +90,34 @@ extension LinkTests {
             #expect(rig.mux.connectRequests.last?.deviceID == 2)
         }
 
+        @Test func aStatusIsNotKeptForAnotherPhoneAfterTheSelectionChanges() async throws {
+            let rig = try await Rig.make(devices: [
+                .init(deviceID: 1, udid: fakeUDID), .init(deviceID: 2, udid: otherUDID),
+            ])
+            defer { Task { await rig.stop() } }
+            let supervisor = LinkSupervisor(configuration: rig.supervisorConfiguration(preferredUDID: fakeUDID))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.state == .ready })
+            let first = await supervisor.current()
+            #expect(first.phone != nil && first.phoneUDID == fakeUDID)
+
+            // The second phone has its app closed. The first phone's status must not follow the selection, not even for the
+            // moment before the second phone has been probed, and not while one failed probe is still forgiven.
+            rig.mux.unmapPort(phonePort: Wire.phoneProxyPort)
+            await supervisor.selectDevice(udid: otherUDID)
+            var snap = await supervisor.current()
+            #expect(snap.selectedUDID == otherUDID)
+            #expect(snap.phone == nil, "the first phone's status was carried over to the second")
+            #expect(snap.phoneUDID == nil)
+            #expect(await waitUntil(timeout: 5) { rig.mux.connectRequests.contains { $0.deviceID == 2 } })
+            for _ in 0..<20 {
+                snap = await supervisor.current()
+                #expect(snap.phone == nil && snap.phoneUDID != otherUDID)
+                try await Task.sleep(for: .milliseconds(15))
+            }
+        }
+
         @Test func storedUDIDWinsAndAnAbsentOneMeansNoDevice() async throws {
             let rig = try await Rig.make(devices: [
                 .init(deviceID: 1, udid: fakeUDID), .init(deviceID: 2, udid: otherUDID),

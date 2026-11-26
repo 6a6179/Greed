@@ -17,11 +17,22 @@ public final class FileJournalStore: JournalStoring, @unchecked Sendable {
         } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
             return nil
         }
+        let value: PlistValue
+        do { value = try PlistCoding.deserialize(data) } catch { throw JournalUnreadable("\(error)") }
+        // Another build's journal is not corrupt: leave it where it is so that build can still use it.
+        if case .dict(let root) = value, case .int(let version)? = root["Version"], version != Journal.currentVersion {
+            throw JournalForeignVersion(version: version)
+        }
         do {
-            return try Journal(plist: PlistCoding.deserialize(data))
+            return try Journal(plist: value)
         } catch {
             throw JournalUnreadable("\(error)")
         }
+    }
+
+    public func hasForeignVersion() -> Bool {
+        do { _ = try load() } catch is JournalForeignVersion { return true } catch {}
+        return false
     }
 
     public func status() -> JournalStatus {
@@ -68,9 +79,41 @@ public final class FileJournalStore: JournalStoring, @unchecked Sendable {
     }
 
     public func quarantine() throws {
-        let aside = path + ".unreadable"
-        unlink(aside)
-        guard rename(path, aside) == 0 || errno == ENOENT else { throw BackendError("could not move the journal aside: errno \(errno)") }
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        guard rename(path, uniqueName(path + Self.unreadableSuffix)) == 0 else { throw BackendError("could not move the journal aside: errno \(errno)") }
+        try syncDirectory((path as NSString).deletingLastPathComponent)
+    }
+
+    private static let unreadableSuffix = ".unreadable"
+    private static let reviewedSuffix = ".reviewed"
+
+    /// A name nothing uses yet, so an earlier set-aside copy is never overwritten.
+    private func uniqueName(_ base: String) -> String {
+        var candidate = base
+        var n = 1
+        while access(candidate, F_OK) == 0 {
+            candidate = base + ".\(n)"
+            n += 1
+        }
+        return candidate
+    }
+
+    private func setAsideFiles() -> [String] {
+        let directory = (path as NSString).deletingLastPathComponent
+        let prefix = (path as NSString).lastPathComponent + Self.unreadableSuffix
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
+        return names.filter { $0.hasPrefix(prefix) }.sorted().map { directory + "/" + $0 }
+    }
+
+    public func hasUnacknowledgedQuarantine() -> Bool { !setAsideFiles().isEmpty }
+
+    public func acknowledgeQuarantine() throws {
+        for file in setAsideFiles() {
+            let rest = String(file.dropFirst((path + Self.unreadableSuffix).count))
+            guard rename(file, uniqueName(path + Self.reviewedSuffix + rest)) == 0 else {
+                throw BackendError("could not mark the set-aside journal as checked: errno \(errno)")
+            }
+        }
         try syncDirectory((path as NSString).deletingLastPathComponent)
     }
 

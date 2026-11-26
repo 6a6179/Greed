@@ -65,14 +65,25 @@ public enum ProxyTemplate {
         case .onlyOtherKeysChanged:
             var value = current ?? [:]
             for key in ownedKeys {
-                // A bypass list someone else edited stays as it is.
-                if key == "ExceptionsList", value[key] != entry.applied[key] { continue }
+                if key == "ExceptionsList", value[key] != entry.applied[key] {
+                    // Someone else edited the list: keep their entries, drop what Greed added, put the original ones back.
+                    value[key] = mergedExceptions(live: value[key], applied: entry.applied[key], original: entry.original?[key])
+                    continue
+                }
                 if let originalValue = entry.original?[key] { value[key] = originalValue } else { value[key] = nil }
             }
             return value
         case .alreadyOriginal, .userEdited:
             return current
         }
+    }
+
+    private static func mergedExceptions(live: PlistValue?, applied: PlistValue?, original: PlistValue?) -> PlistValue? {
+        func items(_ value: PlistValue?) -> [PlistValue] { if case .array(let a)? = value { return a } else { return [] } }
+        let greeds = items(applied).filter { !items(original).contains($0) }
+        var merged = items(live).filter { !greeds.contains($0) }
+        for entry in items(original) where !merged.contains(entry) { merged.append(entry) }
+        return merged.isEmpty && original == nil ? nil : .array(merged)
     }
 
     private static let vpnTypes: Set<String> = ["PPP", "L2TP", "IPSec", "VPN", "PPTP"]
