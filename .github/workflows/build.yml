@@ -35,19 +35,10 @@ jobs:
           xcodebuild -version
           swift --version
           scripts/ci-install-xcodegen.sh
-      - name: Tests
-        run: make test
-      - name: Mac app tests
-        run: make mac-test
+      # The builds and their uploads come before the tests, so a failing test still leaves the files on the run page.
+      # The job fails all the same, and a release needs this job, so nothing untested is released.
       - name: Unsigned IPA
         run: make ipa
-      - name: Mac app
-        run: make mac
-      # Unprivileged: a socketpair stands in for the utun and the SOCKS5 server is a fake on loopback.
-      - name: Tunnel engine test
-        run: make engine-test
-      - name: Checksums
-        run: cd build/out && shasum -a 256 *.ipa *.zip | tee SHA256SUMS.txt
       - name: Locate IPA
         id: ipa
         run: echo "path=$(ls build/out/*-unsigned.ipa)" >> "$GITHUB_OUTPUT"
@@ -57,6 +48,13 @@ jobs:
           path: ${{ steps.ipa.outputs.path }}
           archive: false
           if-no-files-found: error
+      - name: Mac app
+        run: make mac
+      # Unprivileged: a socketpair stands in for the utun and the SOCKS5 server is a fake on loopback.
+      - name: Tunnel engine test
+        run: make engine-test
+      - name: Checksums
+        run: cd build/out && shasum -a 256 *.ipa *.zip | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: greed-extras
@@ -64,6 +62,10 @@ jobs:
             build/out/*.zip
             build/out/SHA256SUMS.txt
           if-no-files-found: error
+      - name: Tests
+        run: make test
+      - name: Mac app tests
+        run: make mac-test
 
   ios-tests:
     name: Phone tests in the simulator

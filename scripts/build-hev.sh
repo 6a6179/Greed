@@ -11,7 +11,7 @@ OUTDIR=build/hev
 WORK="$OUTDIR/src"
 MIN_OS=15.0
 
-# Must match BUILD-CONTRACT-2.md. A mismatch means the submodule moved or was never initialised.
+# The commits this build was written against. A mismatch means the submodule moved or was never initialised.
 PIN_ROOT=75dbc1e9ace6c70d3d1b94df7c283efe1de7effc
 PINS=(
   "src/core b43fa857fb39c854da01d13bc55eded66b4f4a3b"

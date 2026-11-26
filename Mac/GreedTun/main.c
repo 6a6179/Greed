@@ -2,7 +2,7 @@
  * greed-tun: runs the hev-socks5-tunnel engine on a tun file descriptor that
  * its parent (greedd) created and handed over as fd 3.
  *
- * Contract (BUILD-CONTRACT-2.md, "greed-tun contract"):
+ * Contract with greedd:
  *   argv   none. fd 3 is the tun device, stdin is a pipe from the parent.
  *   root   if started as root, drop to nobody BEFORE reading anything from stdin.
  *   stdin  4-byte big-endian length (1..65536), then that many bytes of YAML.
