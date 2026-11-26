@@ -11,6 +11,8 @@ struct MainView: View {
             VStack(spacing: 20) {
                 Image(systemName: phone.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
                     .font(.system(size: 44))
+                    // The two symbols differ in height; one fixed height keeps everything below them still.
+                    .frame(height: 48)
                     .foregroundStyle(phone.isRunning ? Color.green : Color.secondary)
                     .symbolEffect(.pulse, isActive: phone.isRunning)
                     .accessibilityHidden(true)
@@ -30,7 +32,14 @@ struct MainView: View {
                 .controlSize(.extraLarge)
                 .tint(phone.isRunning || phone.isStarting ? .red : .accentColor)
                 .accessibilityLabel(phone.isRunning || phone.isStarting ? "Stop proxy" : "Start proxy")
-                line
+                // Room for the line is always there, so nothing above it moves when the line comes and goes.
+                Text(" ")
+                    .font(.footnote)
+                    .lineLimit(2, reservesSpace: true)
+                    .frame(maxWidth: .infinity)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .overlay(alignment: .top) { line }
             }
             .padding(.horizontal, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
