@@ -58,7 +58,9 @@ extension MacNetTests {
         @Test func anotherPortIsNotOwned() throws {
             let l = try Listener.make(bind: "127.0.0.1")
             defer { l.close() }
-            let other = l.port == 65000 ? l.port - 1 : l.port + 1
+            // Below the range the system hands out: every test runs in this one process, so the port next to ours is
+            // often another test's listener.
+            let other: UInt16 = 20001
             #expect(greed_pid_listens_on_loopback(me, other) == 0)
             #expect(RealPortOwnership().ownsLoopbackListener(pid: me, port: other) == false)
         }

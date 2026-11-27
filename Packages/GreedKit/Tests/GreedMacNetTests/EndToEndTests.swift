@@ -127,7 +127,9 @@ extension MacNetTests {
             #expect(try c.send(.status).result?.state?.mode == .off)
 
             // The real proc_pidfdinfo check, against this process's own listener.
-            let notOurs = port == 65000 ? port - 1 : port + 1
+            // Below the range the system hands out: every test runs in this one process, so the port next to ours is
+            // often another test's listener.
+            let notOurs = 20001
             #expect(try c.send(.proxyEnable(try ProxyParams(socksPort: notOurs))).error?.code == .portNotOwned)
             #expect(try c.send(.tunnelUp(try TunnelParams(socksPort: notOurs))).error?.code == .portNotOwned)
 

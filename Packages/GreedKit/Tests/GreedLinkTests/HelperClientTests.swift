@@ -125,8 +125,9 @@ extension LinkTests {
             #expect(hello.state.mode == .off)
             #expect(try await client.status().mode == .off)
 
-            // A port this process does not listen on is refused by the helper's own ownership check.
-            let notOurs = listener.port == 65000 ? listener.port - 1 : listener.port + 1
+            // A port this process does not listen on is refused by the helper's own ownership check. It is below the range
+            // the system hands out: every test runs in this one process, so the port next to ours is often another test's.
+            let notOurs: UInt16 = 20001
             do {
                 _ = try await client.enableProxy(socksPort: notOurs)
                 Issue.record("expected port-not-owned")
