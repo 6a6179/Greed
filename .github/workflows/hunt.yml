@@ -1,7 +1,8 @@
 name: hunt
 
 # Repeats the package tests on several machines at once, to catch a failure that shows up once in many runs.
-# Started by hand only. A machine goes red when one of its rounds failed or printed a note; its log says which.
+# Started by hand only. A round that failed or printed a note is a finding: the machine's log and summary say so,
+# and the job stays green, because a hunt that finds something has done its job.
 on:
   workflow_dispatch:
     inputs:

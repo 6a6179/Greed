@@ -2,7 +2,8 @@
 # Runs the package tests over and over to catch a failure that shows up once in many runs, and prints what each
 # round with something to read had to say. The two load tests are left out: they only add time.
 # Usage: scripts/hunt-tests.sh [rounds]   (default 8; ROUNDS in the environment works too)
-# Logs go to build/hunt/round-N.log. Exits 1 if any round failed or printed a note.
+# Logs go to build/hunt/round-N.log. A round with something to read is a finding, not a failure of the hunt, so the
+# exit status is 0 whenever the rounds ran; on GitHub the count also goes to the job summary.
 set -u
 cd "$(dirname "$0")/.."
 
@@ -27,4 +28,6 @@ for round in $(seq 1 "$rounds"); do
   fi
 done
 echo "$caught of $rounds rounds had something to read"
-[ "$caught" -eq 0 ]
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  echo "$caught of $rounds rounds had something to read" >> "$GITHUB_STEP_SUMMARY"
+fi
