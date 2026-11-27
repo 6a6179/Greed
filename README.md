@@ -39,7 +39,7 @@ It is your device, your carrier's terms and your data plan. Whether a carrier co
 
 You need an iPhone on iOS 18 or newer, an Apple Silicon Mac on macOS 15 or newer, a USB cable, and a way to re-sign an IPA.
 
-1. **Get the files.** Download the unsigned `.ipa` and the Mac zip from the latest GitHub release. If there is no release yet, take them from a completed run on the Actions page that lists the artifacts (the zip and `SHA256SUMS.txt` are in the `greed-extras` artifact), or [build from source](#build-from-source).
+1. **Get the files.** From the newest release on the [Releases page](https://github.com/6a6179/Greed/releases), download `Greed-<version>-unsigned.ipa` for the phone and `Greed-<version>-macOS-arm64.zip` for the Mac. `SHA256SUMS.txt` is there too. Or [build from source](#build-from-source).
 2. **Turn on Developer Mode** on the phone (Settings, Privacy & Security, Developer Mode). iOS 16 and newer ask for it for most re-signed apps.
 3. **Re-sign the IPA and install it on the phone.** The IPA ships unsigned on purpose. Use your own Apple ID, a developer account or a signing service. To check what the signer did to it, see "Signing, expiry and the inspect script" under [Reference](#reference).
 4. **Unzip the Mac app and open it.** Move `Greed.app` to `/Applications`. macOS blocks the first launch of a downloaded copy. Run this, or allow it in System Settings, Privacy & Security:
@@ -194,12 +194,20 @@ make gen          # generate Greed.xcodeproj from project.yml (not committed)
 make clean
 ```
 
-The version is the latest `v*` git tag, or `0.0.0` with none. Override it with `GREED_VERSION`, `GREED_BUILD` and `GREED_SHA`. `GREED_MAC_SIGN_IDENTITY="..." make mac` signs the Mac app with your own identity for a stable signature. An ad-hoc signature changes every build, so macOS may re-ask for permissions after an update.
+The version is the nearest `v*` git tag with the `v` and any `-suffix` removed, or `0.0.0` with no tag. The build number is the commit count. Override them with `GREED_VERSION`, `GREED_BUILD` and `GREED_SHA`. `GREED_MAC_SIGN_IDENTITY="..." make mac` signs the Mac app with your own identity for a stable signature. An ad-hoc signature changes every build, so macOS may re-ask for permissions after an update.
 
 <details>
 <summary>CI and releases</summary>
 
-The `build` workflow runs on pushes to `main`, pull requests, `v*` tags and manual dispatch. It builds the IPA and uploads it, builds the Mac zip and uploads it with `SHA256SUMS.txt`, then runs the tests, so a failing test still leaves the files on the run page. The IPA is uploaded as a plain `.ipa`. The Mac zip and `SHA256SUMS.txt` go in an artifact named `greed-extras`. Pushing a `v*` tag attaches them to a GitHub release, marked prerelease if the tag contains a hyphen. Separate jobs run the phone tests in the simulator and, outside pull requests, the smoke test, which is allowed to fail. No signing material exists in CI.
+The `build` workflow runs on pushes to `main`, pull requests, `v*` tags and manual dispatch. It builds the IPA and uploads it, builds the Mac zip and uploads it with `SHA256SUMS.txt`, then runs the tests, so a failing test still leaves the files on the run page. The IPA is uploaded as a plain `.ipa`. The Mac zip and `SHA256SUMS.txt` go in an artifact named `greed-extras`. Separate jobs run the phone tests in the simulator and, outside pull requests, the smoke test, which is allowed to fail. No signing material exists in CI.
+
+A release is made by pushing a tag. Once the build and the phone tests pass, the unsigned IPA, the Mac zip and `SHA256SUMS.txt` are attached to a GitHub release with generated notes, marked prerelease if the tag contains a hyphen. The debug-symbols zip stays on the run page.
+
+Versions start at 1.0. A small update adds 0.0.1 (1.0.1), a medium one adds 0.1 (1.1), a major one adds 1.0 (2.0). Between tags, builds from `main` keep the last version and only the build number grows.
+
+```sh
+git tag -a v1.0.1 -m "Greed 1.0.1" && git push origin v1.0.1
+```
 
 </details>
 

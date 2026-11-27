@@ -37,7 +37,7 @@ jobs:
           sysctl net.inet.ip.portrange.first net.inet.ip.portrange.last net.inet.tcp.msl
           scripts/ci-install-xcodegen.sh
       # The builds and their uploads come before the tests, so a failing test still leaves the files on the run page.
-      # The job fails all the same, and a release needs this job, so nothing untested is released.
+      # The job fails all the same, and a release needs this job and the phone tests, so nothing untested is released.
       - name: Unsigned IPA
         run: make ipa
       - name: Locate IPA
@@ -51,8 +51,11 @@ jobs:
           if-no-files-found: error
       - name: Mac app
         run: make mac
+      # Only the two files a release carries. With an explicit shell a failing shasum fails the step instead of
+      # leaving a short file behind the pipe.
       - name: Checksums
-        run: cd build/out && shasum -a 256 *.ipa *.zip | tee SHA256SUMS.txt
+        shell: bash
+        run: cd build/out && shasum -a 256 *-unsigned.ipa *-macOS-arm64.zip | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: greed-extras
@@ -108,7 +111,7 @@ jobs:
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, ios-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,9 +123,10 @@ jobs:
       - run: ls -lR dist
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
+          # The phone app, the Mac app and their checksums. The debug-symbols zip stays on the run page.
           files: |
-            dist/*.ipa
-            dist/*.zip
+            dist/*-unsigned.ipa
+            dist/*-macOS-arm64.zip
             dist/SHA256SUMS.txt
           generate_release_notes: true
           fail_on_unmatched_files: true
