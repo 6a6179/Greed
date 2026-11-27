@@ -6,11 +6,14 @@ import Synchronization
 
 /// What the system shows when a test's connect to a loopback listener is refused with "address in use".
 ///
-/// Why the system does that is not established. What is ruled out, by experiment on macOS 26: a new connection is not
-/// handed a local port that another connection to the same listener still holds, open or in TIME_WAIT, with or without
-/// address reuse; and a listener asking for any port is not handed one that a connection holds. So the first few
-/// refusals in a run try the same listener in other ways and print the sockets that have either port, which is what
-/// the next explanation has to fit.
+/// What is known, by experiment on macOS 26 (see `LeftoverFlow`): once a listener in this process has accepted a
+/// connection whose far end was 127.0.0.1:B, a new connection to 127.0.0.1:B that requires the loopback interface
+/// type is refused with "address in use" for about 30 seconds, and reports as its local port the port of the old
+/// listener. A plain socket and a connection with no interface requirement connect normally. Test clients therefore
+/// set no requirement, so a refusal reported here is something other than that. The lines below that say "with the
+/// loopback requirement" try the requirement on purpose, to show whether the known cause is also present.
+///
+/// The report also tries the same listener in other ways and prints the sockets that have either port.
 public enum RefusedConnect {
     private static let reports = Mutex(0)
     private static let queue = DispatchQueue(label: "app.greed.refused-connect")
@@ -21,9 +24,9 @@ public enum RefusedConnect {
         let plain = plainConnect(port: port)
         var lines = ["connect to 127.0.0.1:\(port) was refused with \"address in use\" (connection state \(state), attempt \(attempt))",
                      "  a plain socket's connect to it: \(plain.result), from local port \(plain.localPort)",
-                     "  the same connection again: \(networkConnect(host: "127.0.0.1", port: port, loopbackOnly: true))",
-                     "  without the loopback requirement: \(networkConnect(host: "127.0.0.1", port: port, loopbackOnly: false))",
-                     "  to ::1 instead: \(networkConnect(host: "::1", port: port, loopbackOnly: true))",
+                     "  with the loopback requirement: \(networkConnect(host: "127.0.0.1", port: port, loopbackOnly: true))",
+                     "  without any requirement: \(networkConnect(host: "127.0.0.1", port: port, loopbackOnly: false))",
+                     "  to ::1 instead, with the loopback requirement: \(networkConnect(host: "::1", port: port, loopbackOnly: true))",
                      "  descriptors open in this process: \(openDescriptors())"]
         var byState: [String: Int] = [:]
         var involved: [String] = []

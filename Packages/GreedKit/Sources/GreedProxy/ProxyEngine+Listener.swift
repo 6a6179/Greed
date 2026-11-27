@@ -117,15 +117,22 @@ extension ProxyEngine {
         }
     }
 
+    /// The parameters of the self-probe. A connection to 127.0.0.1 cannot leave this device, so it needs no interface
+    /// requirement, and requiring the loopback type for one is refused with "address in use" for about 30 seconds
+    /// after a listener in this process accepted a connection from this port. It must not go through a proxy.
+    static func probeParameters() -> NWParameters {
+        let parameters = NWParameters.tcp
+        parameters.preferNoProxies = true
+        return parameters
+    }
+
     /// Dials our own listener on loopback and expects `GET ping` to answer within two seconds.
     func probeListener() {
         guard let port = boundPort, listenerStatus.state == .ready, let nwPort = NWEndpoint.Port(rawValue: port) else {
             rebuildListener(reason: "self-probe: not ready")
             return
         }
-        let params = NWParameters.tcp
-        params.requiredInterfaceType = .loopback
-        let connection = NWConnection(host: "127.0.0.1", port: nwPort, using: params)
+        let connection = NWConnection(host: "127.0.0.1", port: nwPort, using: Self.probeParameters())
         let token = restartToken
         let finished = ProbeFlag()
 

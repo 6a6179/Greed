@@ -155,36 +155,24 @@ final class RawClient: Sendable {
     private let finSeen = Mutex(false)
 
     init(port: UInt16, host: String = "127.0.0.1") {
-        let params = NWParameters.tcp
-        params.requiredInterfaceType = .loopback
-        connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: params)
+        // No interface requirement: the destination is on loopback, and requiring the loopback type for it is refused
+        // with "address in use" for about 30 seconds after a listener in this process accepted a connection from the
+        // destination's port (see `LeftoverFlow`).
+        connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
     }
 
     static func connect(port: UInt16) async throws -> RawClient {
-        // A connect is now and then refused with "address in use": about one full run in five has some, here and on a
-        // hosted runner, early in the run and in small tests. It goes with the listener, not the moment: five more
-        // connects in the next few milliseconds are all refused, while the tests before and after, each with a
-        // listener of its own, are not. Why the system does it is not established (see `RefusedConnect`), so this
-        // waits it out for up to three seconds and prints what it saw.
-        let started = ContinuousClock.now
-        var attempt = 0
-        while true {
-            let c = RawClient(port: port)
-            do {
-                try await c.start()
-                if attempt > 0 {
-                    let waited = (ContinuousClock.now - started).formatted(.units(allowed: [.milliseconds], width: .narrow))
-                    FileHandle.standardError.write(Data("note: the connect to 127.0.0.1:\(port) worked on attempt \(attempt + 1), \(waited) after the first try\n".utf8))
-                }
-                return c
-            } catch NWError.posix(.EADDRINUSE) where ContinuousClock.now - started < .seconds(3) {
-                attempt += 1
-                FileHandle.standardError.write(Data("note: a test client's connect met \"address in use\" and was retried\n".utf8))
-                RefusedConnect.report(port: port, state: "\(c.connection.state)", attempt: attempt)
-                c.connection.cancel()
-                try await Task.sleep(for: .milliseconds(min(10 * attempt, 100)))
-            }
+        let c = RawClient(port: port)
+        do {
+            try await c.start()
+        } catch NWError.posix(.EADDRINUSE) {
+            // The cause known for this is the one above, which this client avoids; so a refusal means something else,
+            // and the report shows what the system says about it.
+            RefusedConnect.report(port: port, state: "\(c.connection.state)", attempt: 1)
+            c.connection.cancel()
+            throw NWError.posix(.EADDRINUSE)
         }
+        return c
     }
 
     func start() async throws {

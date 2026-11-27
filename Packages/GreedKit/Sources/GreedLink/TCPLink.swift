@@ -128,17 +128,18 @@ public enum TCPLink {
     /// What the phone gives a client to answer its challenge.
     public static let defaultAuthDeadline = Wire.Limits.lanAuthDeadline
 
-    public static func connect(
-        to candidate: LinkCandidate, token: AuthToken, instanceID: String, resolver: any InterfaceResolver = SystemInterfaceResolver(),
-        queue: DispatchQueue, connectTimeout: Double = 4, authDeadline: Double = TCPLink.defaultAuthDeadline
-    ) async throws -> NWConnection {
-        guard let port = NWEndpoint.Port(rawValue: candidate.port) else { throw TCPLinkError.badAddress("port 0") }
+    /// The parameters for dialling `candidate`: bound to its interface when it names one.
+    static func connectionParameters(for candidate: LinkCandidate, resolver: any InterfaceResolver) async throws -> NWParameters {
         let parameters = NWParameters.tcp
         parameters.preferNoProxies = true
         if let name = candidate.interface {
             if isLoopbackName(name) {
                 // Only reachable from tests and `greedctl --allow-loopback`: the system never offers lo0 as a path interface.
-                parameters.requiredInterfaceType = .loopback
+                // A connection to a loopback address cannot leave this Mac, and requiring the loopback type for one is
+                // refused with "address in use" for about 30 seconds after a listener in this process accepted a
+                // connection from the destination's port. Any other address under this name keeps the requirement.
+                let toLoopbackAddress = IPAddress(string: candidate.host).map { PeerAdmission.classify($0) == .loopback } ?? false
+                if !toLoopbackAddress { parameters.requiredInterfaceType = .loopback }
             } else if let interface = await resolver.resolve(name: name) {
                 parameters.requiredInterface = interface
             } else {
@@ -146,6 +147,15 @@ public enum TCPLink {
                 throw TCPLinkError.interfaceUnavailable(name)
             }
         }
+        return parameters
+    }
+
+    public static func connect(
+        to candidate: LinkCandidate, token: AuthToken, instanceID: String, resolver: any InterfaceResolver = SystemInterfaceResolver(),
+        queue: DispatchQueue, connectTimeout: Double = 4, authDeadline: Double = TCPLink.defaultAuthDeadline
+    ) async throws -> NWConnection {
+        guard let port = NWEndpoint.Port(rawValue: candidate.port) else { throw TCPLinkError.badAddress("port 0") }
+        let parameters = try await connectionParameters(for: candidate, resolver: resolver)
         let hostText = (candidate.interface != nil && candidate.host.contains(":") && candidate.host.lowercased().hasPrefix("fe80"))
             ? "\(candidate.host)%\(candidate.interface!)" : candidate.host
         guard !hostText.isEmpty, hostText.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {

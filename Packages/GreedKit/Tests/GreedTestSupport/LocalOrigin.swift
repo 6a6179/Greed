@@ -60,9 +60,8 @@ public final class LocalOrigin: Sendable {
             return try RawOrigin.start(behavior)
         default:
             // A listener on any free port fails with "address in use" when no port in the ephemeral range is free at
-            // that instant (shown by experiment). It has not been caught happening in this suite: the failures seen so
-            // far fit a client's connect better. Ports come back within a fraction of a second, so this waits and asks
-            // again, and the note shows if it ever does.
+            // that instant (shown by experiment). It has not been caught happening in this suite. Ports come back
+            // within a fraction of a second, so this waits and asks again, and the note shows if it ever does.
             var attempt = 0
             while true {
                 do {

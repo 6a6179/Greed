@@ -131,10 +131,11 @@ final class GreetingServer: Sendable {
     private let listener: NWListener
     private let held = Locked<[NWConnection]>([])
 
-    init(_ behavior: Behavior) async throws {
+    /// Listens on `port`, or on any free port when it is nil.
+    init(_ behavior: Behavior, port wanted: UInt16? = nil) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
-        let listener = try NWListener(using: parameters)
+        let listener = try wanted.map { try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: $0)!) } ?? NWListener(using: parameters)
         let queue = DispatchQueue(label: "app.greed.greeting-server")
         let held = held
         listener.newConnectionHandler = { connection in
