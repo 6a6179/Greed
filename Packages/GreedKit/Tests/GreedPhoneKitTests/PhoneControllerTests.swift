@@ -39,12 +39,15 @@ struct PhoneControllerTests {
         return Rig(controller: PhoneController(environment: env), dir: dir, defaults: defaults, defaultsName: name, origin: origin)
     }
 
-    func waitUntil(_ what: String, timeout: Double = 8, _ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+    /// Looks at `condition` every 50 ms, `timeout` seconds' worth of times. The wait is counted in looks, not on the
+    /// clock: a busy simulator can hold the main actor for longer than the whole timeout, and a deadline on the clock
+    /// would then pass without the condition being looked at again.
+    func waitUntil(_ what: String, timeout: Double = 20, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(timeout / 0.05) {
             if condition() { return true }
             try? await Task.sleep(for: .milliseconds(50))
         }
+        if condition() { return true }
         Issue.record("timed out waiting for \(what)")
         return false
     }
@@ -270,8 +273,10 @@ struct PhoneControllerTests {
         // engine's own events from before the stop are delivered after that. A port read too early is then the old,
         // closed one, so ask until the new listener answers.
         var answer: (status: Int, body: Data)?
-        let deadline = Date().addingTimeInterval(8)
-        while answer == nil, Date() < deadline {
+        // Counted in looks, for the same reason as `waitUntil`.
+        var looks = 0
+        while answer == nil, looks < 400 {
+            looks += 1
             if c.isRunning, c.listener.state == .ready, let port = c.listener.port {
                 let reply = await request(port, "GET", "/greed/v1/status")
                 if reply.status == 200 { answer = reply }
