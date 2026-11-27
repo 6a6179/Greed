@@ -12,6 +12,26 @@ private func reaches(_ supervisor: LinkSupervisor, timeout: Double = 30, _ predi
     await waitUntil(timeout: timeout) { predicate(await supervisor.current()) }
 }
 
+/// Like `reaches`, and also returns the snapshot read last, as text, so a failed wait can say what the link was doing.
+private func reachesDescribed(
+    _ supervisor: LinkSupervisor, timeout: Double = 30, _ predicate: @Sendable @escaping (LinkSnapshot) -> Bool
+) async -> (reached: Bool, last: String) {
+    let last = Locked<String>("no snapshot was read")
+    let reached = await waitUntil(timeout: timeout) {
+        let snapshot = await supervisor.current()
+        last.withLock { $0 = describeLink(snapshot) }
+        return predicate(snapshot)
+    }
+    return (reached, last.withLock { $0 })
+}
+
+/// The fields of a snapshot that say why the LAN leg or the cable is in the state it is in.
+private func describeLink(_ s: LinkSnapshot) -> String {
+    "link \(s.link), state \(s.state), detail \(s.detail ?? "-"), lan error \(s.lan.lastError ?? "-"), "
+        + "lan candidate \(s.lan.activeCandidate ?? "-"), paired \(s.lan.paired), usbmux reachable \(s.usbmuxReachable), "
+        + "usb silent \(s.usbSilent) (\(s.usbSilentDetail ?? "-")), at connection limit \(s.phoneAtConnectionLimit), fast reject \(s.forwarder.fastReject)"
+}
+
 private func lanOptions(
     store: PairingStore, candidates: [LinkCandidate] = [], routers: [LinkCandidate] = [], counters: any InterfaceCounterSource = FakeCounters(),
     enabled: Bool = true, monitorBypass: Bool = false
@@ -500,15 +520,20 @@ extension LinkTests {
 
             let before = seen.withLock { $0.count }
             front.set(.drop)
-            #expect(await reaches(supervisor) { $0.lan.lastError != nil })
+            let missed = await reachesDescribed(supervisor) { $0.lan.lastError != nil }
+            #expect(missed.reached, "no missed check was published; last seen: \(missed.last)")
             front.set(.forward)
-            #expect(await reaches(supervisor) { $0.lan.lastError == nil && $0.link == .lan })
+            let answered = await reachesDescribed(supervisor) { $0.lan.lastError == nil && $0.link == .lan }
+            #expect(answered.reached, "the check never answered again; last seen: \(answered.last)")
             // A few more healthy cycles, so a late bad publish would show.
             let mark = await supervisor.current().lastProbeAt
             #expect(await reaches(supervisor) { $0.lastProbeAt != mark })
             let after = Self.misses(seen, after: before)
             #expect(!after.isEmpty)
-            #expect(after.allSatisfy { $0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject })
+            #expect(
+                after.allSatisfy { $0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject },
+                "first bad publish of \(after.count): \(after.first { !($0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject) }.map(describeLink) ?? "-")"
+            )
         }
 
         @Test func anOldPhoneAtItsConnectionCapIsServingNotMissedAndTheSnapshotSaysSo() async throws {
@@ -965,7 +990,10 @@ extension LinkTests {
             cont.yield(())
             try await Task.sleep(for: .milliseconds(3000))
             let after = await supervisor.current()
-            #expect(after.link == .lan && after.usbSilent, "a network change must not re-probe the cable")
+            #expect(
+                after.link == .lan && after.usbSilent,
+                "a network change must not re-probe the cable; \(describeLink(after)); usbmux connects \(mux.counters.connects)"
+            )
 
             await supervisor.probeNow()
             #expect(await reaches(supervisor, timeout: 15) { $0.link == .usb && $0.state == .ready && !$0.usbSilent })

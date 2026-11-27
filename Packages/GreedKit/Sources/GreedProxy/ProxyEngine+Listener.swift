@@ -69,12 +69,17 @@ extension ProxyEngine {
         case .failed(let error):
             listenerStatus.state = .failed
             listenerStatus.lastError = Self.describe(error)
+            // Our own cancel of the failed listener must not come back as a cancellation by the system, so the bump
+            // silences its callbacks and keeps the real error visible while one restart is scheduled.
+            listenerGeneration += 1
             listener?.cancel()
             listener = nil
             log?.warning("listener", "failed", fields: ["error": Self.describe(error)])
             scheduleRestart()
         case .cancelled:
-            // Cancellation we did not ask for (we bump the generation before our own cancels).
+            // Cancellation we did not ask for. Every cancel of our own bumps the generation first, so a cancellation that
+            // still carries the current generation can only be the system's. (A rebuild's cancel is picked up above by its
+            // retiring generation, before the guard would drop it.)
             listenerStatus.state = .failed
             listenerStatus.lastError = "listener cancelled by the system"
             listener = nil

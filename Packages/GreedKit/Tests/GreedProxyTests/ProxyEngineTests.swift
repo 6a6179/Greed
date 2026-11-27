@@ -87,16 +87,7 @@ extension ProxyTests {
 
         @Test func supervisorRestartsAListenerThatCouldNotBind() async throws {
             // A foreign socket without SO_REUSEPORT holds the port, so the engine's bind fails until it lets go.
-            let squatter = socket(AF_INET, SOCK_STREAM, 0)
-            var addr = sockaddr_in()
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
-            _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(squatter, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-            listen(squatter, 4)
-            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-            _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(squatter, $0, &len) } }
-            let port = UInt16(bigEndian: addr.sin_port)
+            let (squatter, port) = holdLoopbackPort()
 
             let engine = ProxyEngine(cellular: SilentCellularSource())
             try await engine.start(ProxyConfiguration(port: port, lab: .simulatorDefault, security: .simulatorDefault, instanceID: "sq", limits: .fast))
@@ -111,6 +102,62 @@ extension ProxyTests {
             let up = await h.eventually(timeout: 15) { $0.listener.state == .ready }
             #expect(up.listener.state == .ready, "last state \(up.listener.state) error \(up.listener.lastError ?? "-")")
             #expect(up.listener.port == port)
+        }
+
+        @Test func aFailedBindKeepsItsRealErrorAndIsRetriedOncePerFailureWithTheShortBackoff() async throws {
+            let (squatter, port) = holdLoopbackPort()
+            var squatterOpen = true
+            defer { if squatterOpen { close(squatter) } }
+
+            let engine = ProxyEngine(cellular: SilentCellularSource())
+            let seen = Mutex<[ListenerStatus]>([])
+            let reader = Task {
+                for await event in engine.events {
+                    if case .listener(let status) = event { seen.withLock { $0.append(status) } }
+                }
+            }
+            defer { reader.cancel() }
+
+            let started = ContinuousClock.now
+            try await engine.start(ProxyConfiguration(port: port, lab: .simulatorDefault, security: .simulatorDefault, instanceID: "bo", limits: .fast))
+            defer { Task { await engine.stop() } }
+
+            // The squatter stays until three restarts have happened, so the retries are driven by the engine alone.
+            var restarts = 0
+            while restarts < 3, ContinuousClock.now - started < .seconds(30) {
+                try await Task.sleep(for: .milliseconds(20))
+                restarts = await engine.snapshot().listener.restarts
+            }
+            let elapsed = ContinuousClock.now - started
+            #expect(restarts >= 3, "only \(restarts) restarts in 30 s")
+            // The time of the third restart stands in for "one restart per failure". Delays of 0.5, 1 and 2 s put it at
+            // about 3.5 s. With every failure scheduling two restarts the delays are 1, 4 and 5 s, and a dispatch timer
+            // never fires before its delay, so that schedule cannot reach the third restart before about 10 s.
+            #expect(elapsed < .seconds(9), "third restart after \(elapsed)")
+
+            close(squatter)
+            squatterOpen = false
+            let deadline = ContinuousClock.now + .seconds(15)
+            while ContinuousClock.now < deadline, await engine.snapshot().listener.state != .ready {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            await engine.stop()
+            // Stopping emits a last status in the idle state, after which the recorded list is complete.
+            let sentinelDeadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < sentinelDeadline, !seen.withLock({ $0.contains { $0.state == .idle } }) {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+
+            let all = seen.withLock { $0 }
+            #expect(all.contains { $0.state == .idle }, "no status after stop")
+            #expect(
+                all.contains { $0.state == .failed && ($0.lastError ?? "").contains("posix 48") },
+                "the bind failure was never reported with its own error: \(all.compactMap(\.lastError))"
+            )
+            #expect(
+                !all.contains { $0.lastError == "listener cancelled by the system" },
+                "the engine's own cancel was reported as the system's: \(all.map { "\($0.state) \($0.lastError ?? "-")" })"
+            )
         }
 
         @Test func appBecomingActiveProbesWithoutDisturbingAHealthyListener() async throws {
@@ -202,4 +249,19 @@ extension ProxyTests {
             }
         }
     }
+}
+
+/// Binds a listening socket on a loopback port the system chooses, without SO_REUSEPORT, and returns it with the port.
+/// Another listener cannot bind that port until the descriptor is closed.
+private func holdLoopbackPort() -> (descriptor: Int32, port: UInt16) {
+    let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+    _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+    listen(descriptor, 4)
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(descriptor, $0, &len) } }
+    return (descriptor, UInt16(bigEndian: addr.sin_port))
 }
