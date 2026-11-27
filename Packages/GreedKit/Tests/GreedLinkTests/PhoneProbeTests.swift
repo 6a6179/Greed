@@ -36,7 +36,7 @@ extension LinkTests {
             #expect(PhoneState.hotspotActive.phoneIsServing)
             #expect(PhoneState.ready.phoneIsServing)
             #expect(PhoneState.noCellular.phoneIsServing)
-            for state in [PhoneState.noDevice, .lockedOrUntrusted, .appNotListening, .phoneSuspended, .apiMismatch] {
+            for state in [PhoneState.noDevice, .lockedOrUntrusted, .appNotListening, .phoneSuspended, .offNetwork, .apiMismatch] {
                 #expect(!state.phoneIsServing)
             }
         }
@@ -62,6 +62,35 @@ extension LinkTests {
             tracker.record(.status(status()))
             #expect(tracker.state == .ready)
             #expect(tracker.consecutiveFailures == 0)
+        }
+
+        @Test func offNetworkIsAFailureWithTheSameHysteresis() {
+            #expect(!ProbeOutcome.offNetwork("x").isSuccess)
+            #expect(ProbeOutcome.offNetwork("x").state == .offNetwork)
+            #expect(ProbeOutcome.offNetwork("x").detail == "x")
+            #expect(!PhoneState.offNetwork.isReachable)
+            var tracker = HealthTracker(failureThreshold: 3)
+            tracker.record(.status(status()))
+            tracker.record(.offNetwork("x"))
+            tracker.record(.offNetwork("x"))
+            #expect(tracker.state == .ready)
+            #expect(tracker.consecutiveFailures == 2)
+            tracker.record(.offNetwork("x"))
+            #expect(tracker.state == .offNetwork)
+            #expect(tracker.detail == "x")
+            tracker.record(.status(status()))
+            #expect(tracker.state == .ready)
+        }
+
+        @Test func theLatestMissOnceOverThresholdIsTheLabel() {
+            var tracker = HealthTracker(failureThreshold: 2)
+            tracker.record(.status(status()))
+            tracker.record(.failed("a"))
+            #expect(tracker.state == .ready)
+            tracker.record(.offNetwork("b"))
+            #expect(tracker.state == .offNetwork)
+            tracker.record(.failed("c"))
+            #expect(tracker.state == .phoneSuspended)
         }
 
         @Test func aSingleFailureIsAbsorbed() {

@@ -62,7 +62,8 @@ Wait for `ready`. A request made before the first state is printed is held for u
 | `noDevice` | usbmuxd shows no usable device | cable, unlock, Trust |
 | `lockedOrUntrusted` | a device is attached but will not talk | unlock it, tap Trust, wait a few seconds |
 | `appNotListening` | the device is there, nothing listens on port 41080 | open Greed and tap Start |
-| `phoneSuspended` | the connection is accepted and nobody answers: the app is suspended or the phone is locked (the Mac shows "The iPhone is not answering") | unlock the phone and bring Greed to the foreground. If the phone's own journal shows no suspension, the link is the problem, not the app. If this happens while Greed should be running, that is a T6 failure |
+| `phoneSuspended` | the connection is accepted and nobody answers, or the Mac is still on the phone's network and nothing answers there: the app is suspended or the phone is locked (the Mac shows "iPhone not answering") | unlock the phone and bring Greed to the foreground. If the phone's own journal shows no suspension, the link is the problem, not the app. If this happens while Greed should be running, that is a T6 failure |
+| `offNetwork` | the link over the network worked, and the Mac is no longer on a network where the phone answered (the Mac shows "iPhone not on this network"). A network that reuses the phone's address, a link-local or manually entered address, or an address that discovery's cap on candidates cut off, still reads `phoneSuspended` | join the phone's Wi-Fi or hotspot again, or plug in |
 | `noCellular` | the app is serving but has no cellular path | check Cellular Data for Greed, airplane mode, signal |
 | `hotspotActive` | works, but Personal Hotspot is on | expected only in T8 |
 | `apiMismatch` | app and Mac tool speak different API versions | rebuild both from the same commit |
@@ -125,6 +126,7 @@ and the phone log:
 | **Pass** | `PASS`: 20 of 20 status requests answered, the slowest under 1000 ms. It also prints the app's full status; check `api 1`, the git SHA you expect, and `listener ready`. |
 | **`appNotListening` / connection refused** | Greed is not running or has no listener on 41080. Tap Start. If it is running, read the Main screen for the listener state. |
 | **`phoneSuspended` / no bytes** | The app was suspended, or the phone is locked and passes nothing over USB. Unlock it, bring Greed to the foreground and retest. Repeats while it is in the foreground are a phone bug. |
+| **`offNetwork`** | The Mac left the network the phone was reached on. Join that Wi-Fi or hotspot again, or use the cable. |
 | **`muxError` / `lockedOrUntrusted`** | usbmuxd refuses the connection. Unlock the phone, accept Trust, try another cable or port. |
 | **Everything fails** but `"$GC" devices` shows the phone | Compare with Apple's own tool in the next step before blaming the native client. |
 

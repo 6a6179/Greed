@@ -490,7 +490,7 @@ public actor LinkSupervisor {
             }
             phoneAtLimit = false
             // A link that worked and is now gone counts as a failure with hysteresis, not as "nothing attached".
-            return lan.everActive ? .failed("LAN link lost: \(lan.status().lastError ?? "no candidate answered")") : .noDevice
+            return lan.missOutcome(result)
         }
         phoneAtLimit = false
         dialTarget.value = .lan(.lan(

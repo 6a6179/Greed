@@ -13,6 +13,8 @@ public enum PhoneState: String, Sendable, Codable, CaseIterable {
     case appNotListening
     /// Nothing answered on the link: the app is suspended or the phone is locked. Also what any other probe error shows.
     case phoneSuspended
+    /// The LAN link worked, and the Mac is no longer on a network where the phone answered.
+    case offNetwork
     case noCellular
     case hotspotActive
     case apiMismatch
@@ -22,7 +24,7 @@ public enum PhoneState: String, Sendable, Codable, CaseIterable {
     public var phoneIsServing: Bool {
         switch self {
         case .checking, .ready, .hotspotActive, .noCellular: true
-        case .noDevice, .lockedOrUntrusted, .appNotListening, .phoneSuspended, .apiMismatch: false
+        case .noDevice, .lockedOrUntrusted, .appNotListening, .phoneSuspended, .offNetwork, .apiMismatch: false
         }
     }
 
@@ -47,6 +49,9 @@ public enum ProbeOutcome: Sendable, Equatable {
     case silent
     case closedWithoutResponse
     case failed(String)
+    /// A LAN link that worked is gone and the Mac is no longer on a network where the phone answered. The text is the
+    /// same "LAN link lost" detail a `failed` carries.
+    case offNetwork(String)
 
     /// The soak log's class names.
     public var className: String {
@@ -57,6 +62,7 @@ public enum ProbeOutcome: Sendable, Equatable {
         case .refused, .closedWithoutResponse: "refused"
         case .silent: "acceptedSilent"
         case .failed: "failed"
+        case .offNetwork: "offNetwork"
         }
     }
 
@@ -82,12 +88,13 @@ public enum ProbeOutcome: Sendable, Equatable {
         case .refused, .closedWithoutResponse: return .appNotListening
         case .silent: return .phoneSuspended
         case .failed: return .phoneSuspended
+        case .offNetwork: return .offNetwork
         }
     }
 
     public var detail: String? {
         switch self {
-        case .lockedOrUntrusted(let why), .failed(let why): why
+        case .lockedOrUntrusted(let why), .failed(let why), .offNetwork(let why): why
         case .apiMismatch(let v): "phone speaks API \(v), this Mac speaks \(Wire.apiVersion)"
         case .status(let s) where s.apiVersion != Wire.apiVersion: "phone speaks API \(s.apiVersion), this Mac speaks \(Wire.apiVersion)"
         default: nil
@@ -129,7 +136,7 @@ public struct HealthTracker: Sendable, Equatable {
             consecutiveFailures = 0
             status = nil
             adopt(outcome)
-        case .lockedOrUntrusted, .refused, .silent, .closedWithoutResponse, .failed:
+        case .lockedOrUntrusted, .refused, .silent, .closedWithoutResponse, .failed, .offNetwork:
             consecutiveFailures += 1
             if consecutiveFailures >= failureThreshold {
                 status = nil

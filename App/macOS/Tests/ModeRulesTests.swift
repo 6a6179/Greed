@@ -83,7 +83,7 @@ import Testing
         #expect(ModeRules.readiness(of: try TestSnapshot.make(state: .ready)) == .serving)
         #expect(ModeRules.readiness(of: try TestSnapshot.make(state: .hotspotActive)) == .serving)
         #expect(ModeRules.readiness(of: try TestSnapshot.make(state: .checking, usbmuxReachable: false)) == .unknown)
-        for state in [PhoneState.noDevice, .lockedOrUntrusted, .appNotListening, .phoneSuspended, .noCellular, .apiMismatch] {
+        for state in [PhoneState.noDevice, .lockedOrUntrusted, .appNotListening, .phoneSuspended, .offNetwork, .noCellular, .apiMismatch] {
             guard case .notServing = ModeRules.readiness(of: try TestSnapshot.make(state: state)) else {
                 Issue.record("\(state) should not count as serving")
                 continue

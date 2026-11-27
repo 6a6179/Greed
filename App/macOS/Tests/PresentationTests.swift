@@ -52,6 +52,15 @@ import Testing
         #expect(p.fix == "Unlock it, open Greed.")
     }
 
+    @Test func aPhoneOffTheNetworkIsNotCalledNotAnswering() throws {
+        let p = Self.make(.direct, try TestSnapshot.make(state: .offNetwork))
+        #expect(p.glyph == .problem)
+        #expect(p.headline == "iPhone not on this network")
+        #expect(p.fix == "Join its hotspot or plug in.")
+        #expect(p.headline != Self.make(.direct, try TestSnapshot.make(state: .phoneSuspended)).headline)
+        #expect(ModeRules.readiness(of: try TestSnapshot.make(state: .offNetwork)) != .serving)
+    }
+
     @Test func aFailedProbeKeepsItsDetailForDiagnostics() throws {
         let snapshot = try TestSnapshot.make(state: .phoneSuspended, detail: "HTTP 500")
         let p = Self.make(.direct, snapshot)

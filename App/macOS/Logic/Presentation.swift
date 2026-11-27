@@ -158,6 +158,9 @@ struct Presentation: Equatable {
         case .phoneSuspended:
             // The probe's detail (for example an HTTP status) is in Diagnostics.
             return (.problem, "iPhone not answering", "Unlock it, open Greed.")
+        case .offNetwork:
+            // The Mac left the network the phone was reached on; the phone itself may be fine.
+            return (.problem, "iPhone not on this network", "Join its hotspot or plug in.")
         case .noCellular:
             return (.problem, "No cellular on iPhone", "Turn it on in Settings.")
         case .hotspotActive, .ready:

@@ -111,6 +111,16 @@ final class LanState {
     private var phoneLanAccess: LanAccess?
     /// True once a LAN link worked in this run, so a later failure is a lost link and not simply "nothing there".
     private(set) var everActive = false
+    /// The candidate that last answered as the paired phone (even with "too many connections"), and the phone's instance ID
+    /// when it was known. It outlives `active`, which a miss clears, so a second miss in a row still has something to compare
+    /// against.
+    private var worked: (candidate: LinkCandidate, instanceID: String?)?
+    /// The last answering candidate, unless a different phone has been paired since.
+    var lastWorked: LinkCandidate? {
+        guard let worked else { return nil }
+        if let now = pairing?.instanceID, let then = worked.instanceID, now != then { return nil }
+        return worked.candidate
+    }
 
     init(options: LanOptions) {
         self.options = options
@@ -159,6 +169,7 @@ final class LanState {
         if !result.candidates.isEmpty { candidates = result.candidates }
         if let chosen = result.chosen {
             active = chosen.candidate
+            worked = (chosen.candidate, pairing?.instanceID)
             everActive = true
             lastError = nil
         } else {
@@ -174,7 +185,25 @@ final class LanState {
     /// The phone answered that it is at its connection limit: it is still the active link, and that is no error.
     func noteAtCapacity(_ candidate: LinkCandidate) {
         active = candidate
+        worked = (candidate, pairing?.instanceID)
         lastError = nil
+    }
+
+    /// What a cycle that found no usable candidate means. A link that never worked is just "nothing there". One that worked
+    /// is lost; and it is `offNetwork` when this cycle's own candidates (not the kept list, which an empty cycle leaves
+    /// alone) no longer include the address that worked, so the phone's network is gone. The address is compared alone:
+    /// the interface can be renamed and the origin and port change from cycle to cycle. Manual entries are offered on every
+    /// network, so they never show the phone's network is here. Limits, all of which stay `failed` (the "on the network
+    /// and silent" text): a manual or link-local address that worked, a network that reuses the phone's address, and an
+    /// address that discovery's cap on candidates cut off.
+    func missOutcome(_ result: LanCycleResult) -> ProbeOutcome {
+        guard everActive else { return .noDevice }
+        let text = "LAN link lost: \(status().lastError ?? "no candidate answered")"
+        guard let worked = lastWorked, let workedAddress = IPAddress(string: worked.host) else { return .failed(text) }
+        if worked.origin == .manual, !result.candidates.isEmpty { return .failed(text) }
+        if case .v6(let v6) = workedAddress, AddressClass.classify(v6) == .linkLocal, !result.candidates.isEmpty { return .failed(text) }
+        let here = result.candidates.contains { $0.origin != .manual && IPAddress(string: $0.host) == workedAddress }
+        return here ? .failed(text) : .offNetwork(text)
     }
 
     func noteNotPaired() {

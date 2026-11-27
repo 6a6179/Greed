@@ -433,6 +433,49 @@ extension LinkTests {
             #expect(after[lost].link == .none && after[lost].state != .ready && after[lost].forwarder.fastReject)
         }
 
+        /// Loses a working LAN-only link, with discovery either still listing the phone's address or listing nothing, and
+        /// returns the states published from then on. The switch is flipped before the front drops, and discovery is not
+        /// consulted while the link answers, so no timing decides the outcome.
+        private static func lostLinkStates(networkGone: Bool) async throws -> [PhoneState] {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            defer { front.stop() }
+            // A router candidate is dialled at the port the pairing names, so that is the front's.
+            let paired = phone.pairing
+            try store.save(PairRecord(instanceID: paired.instanceID, token: paired.token, port: front.port, addresses: []))
+            let here = Locked(true)
+            let listed = LinkCandidate(host: "::1", interface: nil, origin: .defaultRouter, port: front.port)
+            let (lan, _) = counting(lanOptions(store: store, candidates: [listed])) { _ in here.withLock { $0 } ? [listed] : [] }
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
+            let seen = await recordPublished(supervisor)
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+
+            let before = seen.withLock { $0.count }
+            here.withLock { $0 = !networkGone }
+            front.set(.drop)
+            let wanted: PhoneState = networkGone ? .offNetwork : .phoneSuspended
+            #expect(await reaches(supervisor) { $0.link == .none && $0.state == wanted })
+            return Array(seen.withLock { $0 }.dropFirst(before)).map(\.state)
+        }
+
+        @Test func aLostLinkOnTheSameNetworkIsAPhoneThatIsNotAnswering() async throws {
+            let states = try await Self.lostLinkStates(networkGone: false)
+            #expect(!states.contains(.offNetwork))
+        }
+
+        @Test func aLostLinkWithNoNetworkLeftIsOffTheNetwork() async throws {
+            let states = try await Self.lostLinkStates(networkGone: true)
+            #expect(!states.contains(.phoneSuspended))
+        }
+
         @Test func oneMissedLanCheckFollowedByAnAnswerNeverPublishesALostLink() async throws {
             let phone = try await LanPhone.start()
             defer { Task { await phone.stop() } }
