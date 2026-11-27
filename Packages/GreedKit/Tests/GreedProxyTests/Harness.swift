@@ -161,19 +161,28 @@ final class RawClient: Sendable {
     }
 
     static func connect(port: UInt16) async throws -> RawClient {
-        // A connect is now and then refused with "address in use": about one full run in five has a few, here and on a
-        // hosted runner, always within milliseconds and in tests that open many connections to one listener. Why the
-        // system does it is not established. A fresh connection gets another local port, and the note shows it happened.
+        // A connect is now and then refused with "address in use": about one full run in five has some, here and on a
+        // hosted runner, early in the run and in small tests. It goes with the listener, not the moment: five more
+        // connects in the next few milliseconds are all refused, while the tests before and after, each with a
+        // listener of its own, are not. Why the system does it is not established (see `RefusedConnect`), so this
+        // waits it out for up to three seconds and prints what it saw.
+        let started = ContinuousClock.now
         var attempt = 0
         while true {
             let c = RawClient(port: port)
             do {
                 try await c.start()
+                if attempt > 0 {
+                    let waited = (ContinuousClock.now - started).formatted(.units(allowed: [.milliseconds], width: .narrow))
+                    FileHandle.standardError.write(Data("note: the connect to 127.0.0.1:\(port) worked on attempt \(attempt + 1), \(waited) after the first try\n".utf8))
+                }
                 return c
-            } catch NWError.posix(.EADDRINUSE) where attempt < 5 {
+            } catch NWError.posix(.EADDRINUSE) where ContinuousClock.now - started < .seconds(3) {
                 attempt += 1
-                c.connection.cancel()
                 FileHandle.standardError.write(Data("note: a test client's connect met \"address in use\" and was retried\n".utf8))
+                RefusedConnect.report(port: port, state: "\(c.connection.state)", attempt: attempt)
+                c.connection.cancel()
+                try await Task.sleep(for: .milliseconds(min(10 * attempt, 100)))
             }
         }
     }
