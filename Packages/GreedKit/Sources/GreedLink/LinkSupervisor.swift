@@ -27,12 +27,26 @@ public struct LinkConfiguration: Sendable {
     /// Failed probes in a row before a working Wi-Fi link counts as lost. A phone on the Wi-Fi link answers late far more
     /// often than one on a cable, and a lost link blocks all traffic, so it waits longer than USB's 2.
     public var lanFailureThreshold: Int
+    /// Each element means "the Mac's network changed". It ends the loop's wait after a short settle (`networkSettle`), and
+    /// no more often than every four settles. The closure is called on every
+    /// start, because a stream cannot be restarted. Nil (the default) means nothing watches the network: the loop waits as
+    /// before, and a Mac that has left the phone's network keeps retrying on `unhealthyBackoff`, so a tool that roams
+    /// (greedctl) should not rely on `offNetworkInterval`.
+    public var networkChanges: (@Sendable () -> AsyncStream<Void>)?
+    /// How long a burst of network changes is let to settle before the loop is woken once. After a wake the next one waits
+    /// four times this, so a flapping network is probed at most that often.
+    public var networkSettle: Double
+    /// With a network source set, how long to wait between checks once the Mac has left the phone's network and that has
+    /// been confirmed. The Mac getting back onto the network is a change, which ends the wait; the phone moving onto the
+    /// Mac's network is not, so this is also the longest that takes to be noticed.
+    public var offNetworkInterval: Double
 
     public init(
         usbmux: UsbmuxClient = UsbmuxClient(), phonePort: UInt16 = Wire.phoneProxyPort,
         forwarderPort: UInt16 = Wire.macForwarderPort, preferredUDID: String? = nil, healthyInterval: Double = 5,
         unhealthyBackoff: [Double] = [0.5, 1, 2], idleInterval: Double = 10, silenceDeadline: Double = 2, probeDeadline: Double = 5,
-        lan: LanOptions = LanOptions(), usbRecheckInterval: Double = 15, lanFailureThreshold: Int = 3
+        lan: LanOptions = LanOptions(), usbRecheckInterval: Double = 15, lanFailureThreshold: Int = 3,
+        networkChanges: (@Sendable () -> AsyncStream<Void>)? = nil, networkSettle: Double = 0.5, offNetworkInterval: Double = 60
     ) {
         self.usbmux = usbmux
         self.phonePort = phonePort
@@ -46,6 +60,9 @@ public struct LinkConfiguration: Sendable {
         self.lan = lan
         self.usbRecheckInterval = usbRecheckInterval
         self.lanFailureThreshold = lanFailureThreshold
+        self.networkChanges = networkChanges
+        self.networkSettle = networkSettle
+        self.offNetworkInterval = offNetworkInterval
     }
 
     /// The first verdict waits for the first usbmux event, so a device that is already attached is not reported as missing.
@@ -135,6 +152,9 @@ public actor LinkSupervisor {
     private var publishObserver: (@Sendable (LinkSnapshot) -> Void)?
     private var eventsTask: Task<Void, Never>?
     private var probeTask: Task<Void, Never>?
+    private var networkTask: Task<Void, Never>?
+    /// Whether the network source of the current start is still delivering. Replaced on every start.
+    private var networkWatch = NetworkWatch()
     private let wakeup = Wakeup()
     private var started = false
     private var lastBoundPort: UInt16?
@@ -180,6 +200,7 @@ public actor LinkSupervisor {
         eventsTask = Task { [self] in
             for await event in client.events() { handle(event) }
         }
+        networkWatch = NetworkWatch(live: configuration.networkChanges != nil)
         probeTask = Task { [self] in await probeLoop() }
         publish()
         return bound
@@ -188,8 +209,10 @@ public actor LinkSupervisor {
     public func stop() {
         eventsTask?.cancel()
         probeTask?.cancel()
+        networkTask?.cancel()
         eventsTask = nil
         probeTask = nil
+        networkTask = nil
         started = false
         forwarder.stop()
         // The next start() has no link decision either.
@@ -323,6 +346,8 @@ public actor LinkSupervisor {
         // Quick retries left for a LAN that has not worked yet; a signal (not a timeout) refills them.
         var quick = QuickRetryBudget(steps: configuration.unhealthyBackoff)
         await wakeup.wait(timeout: LinkConfiguration.firstEventWait)
+        // Only now: a network change during the first wait would end it before usbmux has reported the attached devices.
+        startNetworkTask()
         while !Task.isCancelled {
             await rebindForwarderIfFailed()
             // stop() landed during the rebind: the forwarder it stopped must not be touched again.
@@ -430,14 +455,38 @@ public actor LinkSupervisor {
                 // having worked, so a miss right after it is still a first miss and gets its quick retries.
                 quick.rearm()
                 delay = configuration.healthyInterval
+            } else if case .offNetwork = outcome, tracker.state == .offNetwork, networkWatch.isLive {
+                // The Mac is on someone else's network, and coming back onto the phone's is a change that wakes the loop. The
+                // quick retries cover a wake that ran before the router was known; after them only a change (or the long
+                // wait) brings the next check, so that router is not dialled every couple of seconds.
+                delay = quick.next() ?? configuration.offNetworkInterval
+                failures += 1
             } else {
                 let steps = configuration.unhealthyBackoff
                 delay = steps.isEmpty ? 2 : steps[min(failures, steps.count - 1)]
                 failures += 1
             }
-            signaled = await wakeup.wait(timeout: delay)
-            if signaled { quick.rearm() }
+            let woke = await wakeup.waitForWake(timeout: delay)
+            // A network change is not a reason to re-probe a USB cable that was found silent a moment ago.
+            signaled = woke == .signal
+            if woke != .timeout { quick.rearm() }
             if Task.isCancelled { break }
+        }
+    }
+
+    /// Wakes the loop when the Mac's network changes. The task needs nothing from the actor, so it holds only what it uses.
+    /// A wake only ends a wait: the pass that follows reads the network and never changes it, so a wake cannot cause one.
+    private func startNetworkTask() {
+        guard started, !Task.isCancelled, networkTask == nil, let makeStream = configuration.networkChanges else { return }
+        let settle = configuration.networkSettle
+        let watch = networkWatch
+        networkTask = Task { [wakeup] in
+            // Made here, after the cancellation check, so a stream (and its monitor) nobody reads is never created.
+            guard !Task.isCancelled else { return }
+            await NetworkWakes.forward(makeStream(), settle: settle, into: wakeup)
+            watch.end()
+            // A loop in a long wait must look again, now that nothing will wake it.
+            if !Task.isCancelled { wakeup.signalNetworkChange() }
         }
     }
 
@@ -592,41 +641,60 @@ final class DialTarget: Sendable {
     }
 }
 
+/// Why a wait ended.
+enum Wake: Sendable, Equatable {
+    case timeout
+    /// Something that asks for a full look: a usbmux event, a wake of the Mac, a requested probe.
+    case signal
+    /// The network changed. Ends the wait like a signal, but asks for nothing about USB.
+    case network
+}
+
 /// A one-slot signal that cuts a sleep short. A signal that arrives while nobody waits is remembered for the next wait.
 final class Wakeup: Sendable {
     private struct State {
-        var pending = false
-        var waiter: CheckedContinuation<Bool, Never>?
+        /// What arrived while nobody waited. A `.signal` is never downgraded to `.network`.
+        var pending: Wake?
+        var waiter: CheckedContinuation<Wake, Never>?
         /// Identifies the current wait, so a timer that outlives its wait cannot wake a later one.
         var generation = 0
     }
 
     private let state = Mutex(State())
 
-    func signal() {
-        let waiter = state.withLock { s -> CheckedContinuation<Bool, Never>? in
+    func signal() { deliver(.signal) }
+
+    func signalNetworkChange() { deliver(.network) }
+
+    private func deliver(_ kind: Wake) {
+        let waiter = state.withLock { s -> CheckedContinuation<Wake, Never>? in
             if let w = s.waiter {
                 s.waiter = nil
                 return w
             }
-            s.pending = true
+            if s.pending != .signal { s.pending = kind }
             return nil
         }
-        waiter?.resume(returning: true)
+        waiter?.resume(returning: kind)
     }
 
     /// Wakes the wait numbered `generation`, if it is still the current one.
     private func expire(_ generation: Int) {
-        state.withLock { s -> CheckedContinuation<Bool, Never>? in
+        state.withLock { s -> CheckedContinuation<Wake, Never>? in
             guard s.generation == generation else { return nil }
             defer { s.waiter = nil }
             return s.waiter
-        }?.resume(returning: false)
+        }?.resume(returning: .timeout)
     }
 
     /// Returns true when a signal ended the wait, false when it timed out or was cancelled.
     @discardableResult
     func wait(timeout: Double) async -> Bool {
+        await waitForWake(timeout: timeout) != .timeout
+    }
+
+    /// Returns what ended the wait: `.timeout` also when the task was cancelled.
+    func waitForWake(timeout: Double) async -> Wake {
         let generation = state.withLock { s -> Int in
             s.generation += 1
             return s.generation
@@ -635,16 +703,16 @@ final class Wakeup: Sendable {
             do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
             expire(generation)
         }
-        let signaled = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+        let woke = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Wake, Never>) in
                 // onCancel has already run (and found no waiter) when the task was cancelled before it got here.
                 let cancelled = Task.isCancelled
-                let immediate = state.withLock { s -> Bool? in
-                    if s.pending {
-                        s.pending = false
-                        return true
+                let immediate = state.withLock { s -> Wake? in
+                    if let pending = s.pending {
+                        s.pending = nil
+                        return pending
                     }
-                    if cancelled { return false }
+                    if cancelled { return .timeout }
                     s.waiter = continuation
                     return nil
                 }
@@ -654,13 +722,56 @@ final class Wakeup: Sendable {
             expire(generation)
         }
         timer.cancel()
-        return signaled
+        return woke
     }
 }
 
-/// How many quick retries a LAN that has not worked yet gets after a miss: one per backoff step, spaced by those steps.
-/// It is refilled by a real event (a signal, a success) and never by a wait running out, so an absent phone is
-/// tried a few times and then left to the idle interval.
+/// Whether a network source is still delivering. Once it has ended, nothing will wake the loop, so the loop must not
+/// pace itself as if it would.
+final class NetworkWatch: Sendable {
+    private let live: Mutex<Bool>
+
+    init(live: Bool = false) { self.live = Mutex(live) }
+
+    var isLive: Bool { live.withLock { $0 } }
+
+    func end() { live.withLock { $0 = false } }
+}
+
+enum NetworkWakes {
+    /// The longest a burst is held back, in settle times, so a network that never goes quiet still wakes the loop.
+    static let burstCap = 5.0
+
+    /// Wakes `wakeup` once per burst of elements: it waits until none has arrived for `settle` (or the cap), then signals,
+    /// then holds off for four settle times before the next. Returns when the stream ends or the task is cancelled, and
+    /// never signals after a cancellation.
+    static func forward(_ stream: AsyncStream<Void>, settle: Double, into wakeup: Wakeup) async {
+        let arrivals = Wakeup()
+        let reading = NetworkWatch(live: true)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await _ in stream { arrivals.signal() }
+                reading.end()
+                arrivals.signal()
+            }
+            while !Task.isCancelled, reading.isLive {
+                // An hour is only the longest the wait is held; it is re-entered when it runs out.
+                guard await arrivals.waitForWake(timeout: 3600) == .signal, reading.isLive else { continue }
+                let began = ContinuousClock.now
+                while await arrivals.waitForWake(timeout: settle) == .signal, reading.isLive,
+                      began.duration(to: .now) < .seconds(settle * burstCap) {}
+                if Task.isCancelled { break }
+                wakeup.signalNetworkChange()
+                do { try await Task.sleep(for: .seconds(settle * 4)) } catch { break }
+            }
+            group.cancelAll()
+        }
+    }
+}
+
+/// How many quick retries a LAN that has not worked yet (or has just been left behind) gets after a miss: one per backoff
+/// step, spaced by those steps. It is refilled by a real event (a signal, a network change, a success) and never by a wait
+/// running out, so an absent phone is tried a few times and then left to the idle interval.
 struct QuickRetryBudget {
     let steps: [Double]
     private(set) var left: Int

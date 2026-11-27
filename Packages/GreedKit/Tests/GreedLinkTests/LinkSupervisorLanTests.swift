@@ -30,11 +30,13 @@ private func lanOptions(
 
 private func configuration(
     _ mux: FakeUsbmuxd, lan: LanOptions, usbRecheckInterval: Double = 15, silenceDeadline: Double = 0.6, probeDeadline: Double = 3,
-    unhealthyBackoff: [Double] = [0.05, 0.1], idleInterval: Double = 0.3
+    unhealthyBackoff: [Double] = [0.05, 0.1], idleInterval: Double = 0.3, networkChanges: (@Sendable () -> AsyncStream<Void>)? = nil,
+    networkSettle: Double = 0.05, offNetworkInterval: Double = 3600
 ) -> LinkConfiguration {
     LinkConfiguration(
         usbmux: UsbmuxClient(socketPath: mux.socketPath), forwarderPort: 0, healthyInterval: 0.2, unhealthyBackoff: unhealthyBackoff, idleInterval: idleInterval,
-        silenceDeadline: silenceDeadline, probeDeadline: probeDeadline, lan: lan, usbRecheckInterval: usbRecheckInterval
+        silenceDeadline: silenceDeadline, probeDeadline: probeDeadline, lan: lan, usbRecheckInterval: usbRecheckInterval,
+        networkChanges: networkChanges, networkSettle: networkSettle, offNetworkInterval: offNetworkInterval
     )
 }
 
@@ -799,6 +801,225 @@ extension LinkTests {
             // The idle wait is cut short by a signal, and then the phone is found.
             await supervisor.probeNow()
             #expect(await reaches(supervisor, timeout: 15) { $0.link == .lan && $0.state == .ready })
+        }
+
+        // MARK: The Mac's network changing
+
+        @Test func aNetworkChangeWakesAnIdleLoopForOneRoundOfTries() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let backoff = [0.02, 0.02, 0.02]
+            let tries = 1 + backoff.count
+            let (changes, cont) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            let (options, starts) = counting(lanOptions(store: store))
+            let supervisor = LinkSupervisor(configuration: configuration(
+                mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600, networkChanges: { changes }
+            ))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            let before = await settledCycles(supervisor, starts)
+            let yielded = ContinuousClock.now
+            cont.yield(())
+            #expect(await waitUntil(timeout: 15) { starts.withLock { $0.count } >= before + tries })
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(starts.withLock { $0.count } == before + tries, "one change, one more round")
+            // The settle time (0.05 s) comes first, so the first new cycle cannot start sooner (a lower bound only).
+            let seen = starts.withLock { $0 }
+            #expect(seen.count > before, "the change started a round")
+            if seen.count > before { #expect(yielded.duration(to: seen[before]) >= .seconds(0.05 * 0.9)) }
+        }
+
+        @Test func aBurstOfNetworkChangesWakesTheLoopOnce() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let backoff = [0.02, 0.02, 0.02]
+            let tries = 1 + backoff.count
+            let (changes, cont) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            let (options, starts) = counting(lanOptions(store: store))
+            // A long settle, so a test thread that stalls does not split the burst.
+            let supervisor = LinkSupervisor(configuration: configuration(
+                mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600, networkChanges: { changes }, networkSettle: 1.5
+            ))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            let before = await settledCycles(supervisor, starts)
+            for _ in 0..<20 { cont.yield(()) }
+            #expect(await waitUntil(timeout: 30) { starts.withLock { $0.count } >= before + tries })
+            try await Task.sleep(for: .milliseconds(2500))
+            #expect(starts.withLock { $0.count } == before + tries, "twenty changes, one more round")
+        }
+
+        /// A working LAN-only link that is then lost with the Mac's network gone (the phone's address is no longer a
+        /// candidate), run until the published state is `.offNetwork`. `back` puts the network and the phone back.
+        private static func offTheNetwork(
+            networkChanges: (@Sendable () -> AsyncStream<Void>)?, backoff: [Double] = [0.05, 0.1], offNetworkInterval: Double,
+            _ body: (LinkSupervisor, Locked<[ContinuousClock.Instant]>, _ back: @Sendable () -> Void) async throws -> Void
+        ) async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            defer { front.stop() }
+            let paired = phone.pairing
+            try store.save(PairRecord(instanceID: paired.instanceID, token: paired.token, port: front.port, addresses: []))
+            let here = Locked(true)
+            let listed = LinkCandidate(host: "::1", interface: nil, origin: .defaultRouter, port: front.port)
+            let (lan, starts) = counting(lanOptions(store: store, candidates: [listed])) { _ in here.withLock { $0 } ? [listed] : [] }
+            let supervisor = LinkSupervisor(configuration: configuration(
+                mux, lan: lan, unhealthyBackoff: backoff, networkChanges: networkChanges, offNetworkInterval: offNetworkInterval
+            ))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+            here.withLock { $0 = false }
+            front.set(.drop)
+            #expect(await reaches(supervisor) { $0.link == .none && $0.state == .offNetwork })
+            try await body(supervisor, starts) {
+                here.withLock { $0 = true }
+                front.set(.forward)
+            }
+        }
+
+        @Test func offTheNetworkWithASourceTheLoopWaitsTheOffNetworkIntervalBetweenChecks() async throws {
+            let (changes, _) = AsyncStream.makeStream(of: Void.self)
+            let interval = 0.6
+            try await Self.offTheNetwork(networkChanges: { changes }, offNetworkInterval: interval) { supervisor, starts, _ in
+                let from = starts.withLock { $0.count }
+                // Two quick retries come first (one per back-off step); every check after them follows a full interval.
+                #expect(await waitUntil(timeout: 30) { starts.withLock { $0.count } >= from + 6 })
+                let seen = starts.withLock { $0 }
+                guard seen.count >= from + 6 else { return }
+                for i in (from + 4)..<(from + 6) {
+                    let gap = seen[i - 1].duration(to: seen[i])
+                    #expect(gap >= .seconds(interval * 0.9), "check \(i + 1) came \(gap) after check \(i)")
+                }
+            }
+        }
+
+        @Test func aNetworkChangeBringsBackALinkThatWasLeftBehindAtOnce() async throws {
+            let (changes, cont) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            try await Self.offTheNetwork(networkChanges: { changes }, offNetworkInterval: 3600) { supervisor, starts, back in
+                // The quick retries are spent once no cycle has started for two seconds; only the hour-long wait is left.
+                var last = -1
+                var since = ContinuousClock.now
+                let giveUp = ContinuousClock.now + .seconds(30)
+                while since.duration(to: .now) < .seconds(2), ContinuousClock.now < giveUp {
+                    try await Task.sleep(for: .milliseconds(50))
+                    let now = starts.withLock { $0.count }
+                    if now != last { last = now; since = .now }
+                }
+                back()
+                cont.yield(())
+                // With nothing else to end the wait, an hour would pass first.
+                #expect(await reaches(supervisor, timeout: 15) { $0.link == .lan && $0.state == .ready })
+            }
+        }
+
+        @Test func aFirstMissOffTheNetworkKeepsTheBackOffUntilTheStateIsPublished() async throws {
+            let (changes, _) = AsyncStream.makeStream(of: Void.self)
+            // One back-off step, fewer than the misses the tracker needs: the pass after the quick retry has the state
+            // still unpublished, and must not take the long wait. The helper returns once `.offNetwork` is published,
+            // which with an hour-long wait would not happen.
+            try await Self.offTheNetwork(networkChanges: { changes }, backoff: [0.02], offNetworkInterval: 3600) { _, _, _ in }
+        }
+
+        @Test func aNetworkChangeDoesNotSendAProbeToASilentCableButProbeNowDoes() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            try store.save(phone.pairing)
+            let (changes, cont) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            let supervisor = LinkSupervisor(configuration: configuration(
+                mux, lan: lanOptions(store: store, candidates: [phone.candidate()]), usbRecheckInterval: 3600, networkChanges: { changes }
+            ))
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && $0.usbSilent })
+
+            // The cable would answer now, but the failure it gave is remembered for an hour.
+            mux.faults.acceptThenSilent = false
+            try await Task.sleep(for: .milliseconds(1000))
+            cont.yield(())
+            try await Task.sleep(for: .milliseconds(3000))
+            let after = await supervisor.current()
+            #expect(after.link == .lan && after.usbSilent, "a network change must not re-probe the cable")
+
+            await supervisor.probeNow()
+            #expect(await reaches(supervisor, timeout: 15) { $0.link == .usb && $0.state == .ready && !$0.usbSilent })
+        }
+
+        @Test func offTheNetworkWithoutASourceTheBackOffIsUnchanged() async throws {
+            try await Self.offTheNetwork(networkChanges: nil, backoff: [0.02, 0.02], offNetworkInterval: 3600) { supervisor, starts, _ in
+                let from = starts.withLock { $0.count }
+                // Only the back-off can produce these: the interval for the long wait is an hour.
+                #expect(await waitUntil(timeout: 30) { starts.withLock { $0.count } >= from + 5 })
+            }
+        }
+
+        @Test func aSourceThatEndsGivesTheBackOffBack() async throws {
+            let (changes, cont) = AsyncStream.makeStream(of: Void.self)
+            try await Self.offTheNetwork(networkChanges: { changes }, backoff: [0.02, 0.02], offNetworkInterval: 3600) { supervisor, starts, _ in
+                // The quick retries are used up, and the loop is in the long wait, when the stream ends.
+                try await Task.sleep(for: .milliseconds(2500))
+                cont.finish()
+                let from = starts.withLock { $0.count }
+                #expect(await waitUntil(timeout: 30) { starts.withLock { $0.count } >= from + 5 })
+            }
+        }
+
+        @Test func stoppingEndsTheNetworkStreamAndEveryStartAsksForANewOne() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let dir = try temporaryDirectory("sup")
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = PairingStore(directory: dir)
+            let made = Locked(0)
+            let ended = Locked(0)
+            let source: @Sendable () -> AsyncStream<Void> = {
+                made.withLock { $0 += 1 }
+                let (stream, cont) = AsyncStream.makeStream(of: Void.self)
+                cont.onTermination = { _ in ended.withLock { $0 += 1 } }
+                return stream
+            }
+            let supervisor = LinkSupervisor(configuration: configuration(
+                mux, lan: lanOptions(store: store, enabled: false), networkChanges: source
+            ))
+            try await supervisor.start()
+            #expect(await waitUntil(timeout: 30) { made.withLock { $0 } == 1 })
+            await supervisor.stop()
+            #expect(await waitUntil(timeout: 30) { ended.withLock { $0 } == 1 })
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await waitUntil(timeout: 30) { made.withLock { $0 } == 2 })
+        }
+
+        @Test func nothingWatchesTheNetworkByDefault() {
+            #expect(LinkConfiguration().networkChanges == nil)
         }
 
         @Test func theUsbOnlyDefaultsChangeNothing() async throws {

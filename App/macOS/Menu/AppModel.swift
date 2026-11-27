@@ -310,7 +310,7 @@ final class AppModel {
         lan.enabled = lanFallback
         lan.monitorBypass = true
         if let directory = Self.pairingDirectory { lan.store = PairingStore(directory: directory) }
-        let supervisor = LinkSupervisor(configuration: LinkConfiguration(preferredUDID: preferredUDID, lan: lan))
+        let supervisor = LinkSupervisor(configuration: LinkConfiguration(preferredUDID: preferredUDID, lan: lan, networkChanges: { SystemNetworkChanges.stream() }))
         let current = Session(supervisor: supervisor)
         session = current
         mode = .direct
