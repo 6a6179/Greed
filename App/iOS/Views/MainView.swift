@@ -9,29 +9,29 @@ struct MainView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
-                Image(systemName: phone.isRunning ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
+                Image(systemName: isStarted ? "antenna.radiowaves.left.and.right" : "antenna.radiowaves.left.and.right.slash")
                     .font(.system(size: 44))
                     // The two symbols differ in height; one fixed height keeps everything below them still.
                     .frame(height: 48)
-                    .foregroundStyle(phone.isRunning ? Color.green : Color.secondary)
-                    .symbolEffect(.pulse, isActive: phone.isRunning)
+                    .foregroundStyle(isStarted ? Color.green : Color.secondary)
+                    .symbolEffect(.pulse, isActive: isStarted)
                     .accessibilityHidden(true)
                 Text(stateWord)
                     .font(.largeTitle.bold())
                     .foregroundStyle(stateColor)
                     .accessibilityLabel(stateLabel)
                 Button {
-                    if phone.isRunning || phone.isStarting { phone.stop() } else { phone.start() }
+                    if isStarted { phone.stop() } else { phone.start() }
                 } label: {
-                    Text(phone.isRunning || phone.isStarting ? "Stop" : "Start")
+                    Text(isStarted ? "Stop" : "Start")
                         .font(.title3.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
                 .controlSize(.extraLarge)
-                .tint(phone.isRunning || phone.isStarting ? .red : .accentColor)
-                .accessibilityLabel(phone.isRunning || phone.isStarting ? "Stop proxy" : "Start proxy")
+                .tint(isStarted ? .red : .accentColor)
+                .accessibilityLabel(isStarted ? "Stop proxy" : "Start proxy")
                 // Room for the line is always there, so nothing above it moves when the line comes and goes.
                 Text(" ")
                     .font(.footnote)
@@ -70,35 +70,26 @@ struct MainView: View {
         mainWarning == nil && phone.startError == nil && phone.warnings.contains { $0.severity == .info }
     }
 
+    /// Start was tapped and Stop was not. The few moments the listener takes to come up are not shown as a state of
+    /// their own: the screen goes from Off to On, and to Failed if the listener could not start.
+    private var isStarted: Bool { phone.isRunning || phone.isStarting }
+
+    private var listenerFailed: Bool { phone.isRunning && phone.listener.state == .failed }
+
     private var stateWord: String {
-        if phone.isStarting { return "Starting" }
-        guard phone.isRunning else { return "Off" }
-        switch phone.listener.state {
-        case .ready: return "On"
-        case .failed: return "Failed"
-        default: return "Starting"
-        }
+        guard isStarted else { return "Off" }
+        return listenerFailed ? "Failed" : "On"
     }
 
     private var stateLabel: String {
-        if phone.isStarting { return "Greed is starting" }
-        guard phone.isRunning else { return "Greed is off" }
-        switch phone.listener.state {
-        case .ready: return "Greed is on"
-        case .failed: return "Listener failed"
-        default: return "Greed is starting"
-        }
+        guard isStarted else { return "Greed is off" }
+        return listenerFailed ? "Listener failed" : "Greed is on"
     }
 
     private var stateColor: Color {
         if phone.startError != nil || mainWarning?.severity == .critical { return .red }
-        if phone.isStarting { return .orange }
-        guard phone.isRunning else { return .secondary }
-        switch phone.listener.state {
-        case .ready: return .green
-        case .failed: return .red
-        default: return .orange
-        }
+        guard isStarted else { return .secondary }
+        return listenerFailed ? .red : .green
     }
 
     // MARK: The one line
