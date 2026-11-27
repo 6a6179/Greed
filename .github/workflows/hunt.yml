@@ -1,0 +1,36 @@
+name: hunt
+
+# Repeats the package tests on several machines at once, to catch a failure that shows up once in many runs.
+# Started by hand only. A machine goes red when one of its rounds failed or printed a note; its log says which.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Test runs on each machine
+        default: '8'
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+
+jobs:
+  hunt:
+    name: Machine ${{ matrix.machine }}
+    runs-on: macos-26
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the tests
+        run: swift build --package-path Packages/GreedKit --build-tests
+      - name: Repeat the tests
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+        run: scripts/hunt-tests.sh

@@ -1,6 +1,7 @@
 #if os(macOS)
 import Darwin
 import Foundation
+import Network
 import Synchronization
 
 /// What the system shows when a test's connect to a loopback listener is refused with "address in use".
@@ -8,19 +9,25 @@ import Synchronization
 /// Why the system does that is not established. What is ruled out, by experiment on macOS 26: a new connection is not
 /// handed a local port that another connection to the same listener still holds, open or in TIME_WAIT, with or without
 /// address reuse; and a listener asking for any port is not handed one that a connection holds. So the first few
-/// refusals in a run print the sockets that have either port, which is what the next explanation has to fit.
+/// refusals in a run try the same listener in other ways and print the sockets that have either port, which is what
+/// the next explanation has to fit.
 public enum RefusedConnect {
     private static let reports = Mutex(0)
+    private static let queue = DispatchQueue(label: "app.greed.refused-connect")
 
     /// Prints a report for the first three refusals of a run. `state` is the connection's own description of its state.
     public static func report(port: UInt16, state: String, attempt: Int) {
         guard reports.withLock({ count in count += 1; return count <= 3 }) else { return }
         let plain = plainConnect(port: port)
         var lines = ["connect to 127.0.0.1:\(port) was refused with \"address in use\" (connection state \(state), attempt \(attempt))",
-                     "  a plain socket's connect to it: \(plain.result), from local port \(plain.localPort)"]
+                     "  a plain socket's connect to it: \(plain.result), from local port \(plain.localPort)",
+                     "  the same connection again: \(networkConnect(host: "127.0.0.1", port: port, loopbackOnly: true))",
+                     "  without the loopback requirement: \(networkConnect(host: "127.0.0.1", port: port, loopbackOnly: false))",
+                     "  to ::1 instead: \(networkConnect(host: "::1", port: port, loopbackOnly: true))",
+                     "  descriptors open in this process: \(openDescriptors())"]
         var byState: [String: Int] = [:]
         var involved: [String] = []
-        for line in socketTable().split(separator: "\n") {
+        for line in run("/usr/sbin/netstat", ["-anv", "-p", "tcp"]).split(separator: "\n") {
             let f = line.split(separator: " ", omittingEmptySubsequences: true)
             guard f.count >= 6, f[0].hasPrefix("tcp") else { continue }
             byState[String(f[5]), default: 0] += 1
@@ -36,6 +43,13 @@ public enum RefusedConnect {
         lines.append("  sockets with port \(port) or \(plain.localPort) on either side:" + (involved.isEmpty ? " none" : ""))
         lines += involved
         lines.append("  all TCP sockets by state: " + byState.sorted { $0.value > $1.value }.map { "\($0.value) \($0.key)" }.joined(separator: ", "))
+        // The kernel names a refused connect in its log on some builds. Only its own lines about that are kept: its
+        // summaries of other connections also match loosely and are nobody's business here.
+        let kernel = run("/usr/bin/log", ["show", "--last", "20s", "--style", "compact", "--predicate",
+                                          "process == \"kernel\" AND (eventMessage CONTAINS \"EADDRINUSE\" OR eventMessage CONTAINS \"tcp_connect:\")"])
+            .split(separator: "\n").filter { $0.contains("kernel") && !$0.contains("summary") }.suffix(12)
+        lines.append("  kernel log lines about a refused connect in the last 20 s:" + (kernel.isEmpty ? " none" : ""))
+        lines += kernel.map { "    \($0)" }
         FileHandle.standardError.write(Data(lines.map { "note: \($0)\n" }.joined().utf8))
     }
 
@@ -56,20 +70,55 @@ public enum RefusedConnect {
         var bound = sockaddr_in()
         var length = size
         _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) } }
-        let result = status == 0 ? "worked" : "\(String(cString: strerror(code))) (\(code))"
+        let result = status == 0 ? "worked (descriptor \(fd))" : "\(String(cString: strerror(code))) (\(code)) (descriptor \(fd))"
         return (result, UInt16(bigEndian: bound.sin_port))
     }
 
-    private static func socketTable() -> String {
-        let netstat = Process()
-        netstat.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
-        netstat.arguments = ["-anv", "-p", "tcp"]
+    /// One connect through Network.framework, given two seconds, cancelled at once.
+    private static func networkConnect(host: String, port: UInt16, loopbackOnly: Bool) -> String {
+        guard let port = NWEndpoint.Port(rawValue: port) else { return "no such port" }
+        let parameters = NWParameters.tcp
+        if loopbackOnly { parameters.requiredInterfaceType = .loopback }
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters)
+        let done = DispatchSemaphore(value: 0)
+        let result = Mutex("no answer in 2 s")
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready: result.withLock { $0 = "worked" }
+            case .failed(let error): result.withLock { $0 = "failed, \(error)" }
+            case .waiting(let error): result.withLock { $0 = "waiting, \(error)" }
+            default: return
+            }
+            done.signal()
+        }
+        connection.start(queue: queue)
+        _ = done.wait(timeout: .now() + 2)
+        let local = connection.currentPath?.localEndpoint.map { "\($0)" } ?? "-"
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        return "\(result.withLock { $0 }), local end \(local)"
+    }
+
+    /// How many descriptors the process has open and the highest number among them.
+    private static func openDescriptors() -> String {
+        let numbers = ((try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd")) ?? []).compactMap { Int($0) }
+        return "\(numbers.count), highest \(numbers.max() ?? -1)"
+    }
+
+    private static func run(_ tool: String, _ arguments: [String]) -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
         let pipe = Pipe()
-        netstat.standardOutput = pipe
-        netstat.standardError = FileHandle.nullDevice
-        do { try netstat.run() } catch { return "" }
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return "" }
+        // The log tool can take its time; nothing here is worth more than ten seconds.
+        let limit = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        queue.asyncAfter(deadline: .now() + 10, execute: limit)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        netstat.waitUntilExit()
+        process.waitUntilExit()
+        limit.cancel()
         return String(decoding: data, as: UTF8.self)
     }
 }
