@@ -161,9 +161,21 @@ final class RawClient: Sendable {
     }
 
     static func connect(port: UInt16) async throws -> RawClient {
-        let c = RawClient(port: port)
-        try await c.start()
-        return c
+        // A connect is now and then refused with "address in use": about one full run in five has a few, here and on a
+        // hosted runner, always within milliseconds and in tests that open many connections to one listener. Why the
+        // system does it is not established. A fresh connection gets another local port, and the note shows it happened.
+        var attempt = 0
+        while true {
+            let c = RawClient(port: port)
+            do {
+                try await c.start()
+                return c
+            } catch NWError.posix(.EADDRINUSE) where attempt < 5 {
+                attempt += 1
+                c.connection.cancel()
+                FileHandle.standardError.write(Data("note: a test client's connect met \"address in use\" and was retried\n".utf8))
+            }
+        }
     }
 
     func start() async throws {
