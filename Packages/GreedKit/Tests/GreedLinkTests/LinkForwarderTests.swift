@@ -176,10 +176,15 @@ extension LinkTests {
         }
 
         @Test func busyPortFallsBackToTheNextOne() async throws {
-            // Find a free port, occupy it, and ask the forwarder for it.
-            let probe = try await StubServer(response: [])
-            let base = probe.port
-            probe.stop()
+            // Find a free port with room above it, occupy it, and ask the forwarder for it. The forwarder tries up to
+            // fifteen ports past the one it is asked for, and a port within sixteen of 65535 leaves it nowhere to go.
+            var base: UInt16 = 0
+            for _ in 0..<64 where base == 0 || base >= 65_500 {
+                let probe = try await StubServer(response: [])
+                base = probe.port
+                probe.stop()
+            }
+            try #require(base != 0 && base < 65_500, "no free port with room above it")
             try await Task.sleep(for: .milliseconds(100))
             let squatter = try occupy(port: base)
             defer { squatter.cancel() }
@@ -189,7 +194,8 @@ extension LinkTests {
             let bound = try await forwarder.start(preferredPort: base)
             defer { forwarder.stop() }
             #expect(bound != base)
-            #expect(bound > base && bound < base + 16)
+            // Compared as Int: sixteen added to a port number does not always fit in the port's own type.
+            #expect(Int(bound) > Int(base) && Int(bound) < Int(base) + 16)
             #expect(forwarder.snapshot().port == bound)
         }
 

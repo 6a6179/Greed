@@ -39,10 +39,16 @@ private final class PortHolder: @unchecked Sendable {
     }
 }
 
+/// A port that was free a moment ago, with room above it: the forwarder tries up to fifteen ports past the one it is
+/// asked for, and a port within sixteen of 65535 leaves it nowhere to go.
 private func freePort() async throws -> UInt16 {
-    let probe = try await StubServer(response: [])
-    let port = probe.port
-    probe.stop()
+    var port: UInt16 = 0
+    for _ in 0..<64 where port == 0 || port >= 65_500 {
+        let probe = try await StubServer(response: [])
+        port = probe.port
+        probe.stop()
+    }
+    try #require(port != 0 && port < 65_500, "no free port with room above it")
     try await Task.sleep(for: .milliseconds(150))
     return port
 }
