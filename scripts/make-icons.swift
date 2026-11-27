@@ -1,5 +1,6 @@
 // Renders the app icons and writes the asset-catalog metadata, plus the copy of the icon the README shows.
-// Deterministic: no clocks, no randomness, fixed colour space, so re-running it must leave `git status` clean.
+// Deterministic: no clocks, no randomness, fixed colour space, so re-running it on the same macOS must leave
+// `git status` clean. (Another macOS version may encode the same pixels into different PNG bytes.)
 // Usage: swift scripts/make-icons.swift   (from anywhere)
 import CoreGraphics
 import Foundation
@@ -13,51 +14,80 @@ func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor 
     CGColor(colorSpace: space, components: [r, g, b, a])!
 }
 
-let tileTop = rgb(0.06, 0.23, 0.18)
-let tileBottom = rgb(0.02, 0.115, 0.085)
-let emerald = rgb(0.063, 0.725, 0.506)  // #10B981, the apps' accent colour
+func hex(_ value: UInt32, _ alpha: CGFloat = 1) -> CGColor {
+    rgb(CGFloat((value >> 16) & 255) / 255, CGFloat((value >> 8) & 255) / 255, CGFloat(value & 255) / 255, alpha)
+}
 
-/// The whole icon, full bleed, in a square of `side` points with the origin at the bottom left: a heavy geometric G
-/// (an open ring with a flat bar) and a dot at the ring's centre, emerald on a deep green tile.
+/// A gradient with its colours evenly spaced.
+func gradient(_ colors: [CGColor]) -> CGGradient {
+    let last = CGFloat(colors.count - 1)
+    return CGGradient(colorsSpace: space, colors: colors as CFArray, locations: colors.indices.map { CGFloat($0) / last })!
+}
+
+let tileTop = hex(0x1C6B52)
+let tileMiddle = hex(0x0E3A2B)
+let tileBottom = hex(0x061C14)
+
+/// The eight corners of an emerald-cut outline, clockwise from the top left: a rectangle with its corners cut off.
+func octagon(_ cx: CGFloat, _ cy: CGFloat, halfWidth w: CGFloat, halfHeight h: CGFloat, cut c: CGFloat) -> [CGPoint] {
+    [CGPoint(x: cx - w + c, y: cy + h), CGPoint(x: cx + w - c, y: cy + h),
+     CGPoint(x: cx + w, y: cy + h - c), CGPoint(x: cx + w, y: cy - h + c),
+     CGPoint(x: cx + w - c, y: cy - h), CGPoint(x: cx - w + c, y: cy - h),
+     CGPoint(x: cx - w, y: cy - h + c), CGPoint(x: cx - w, y: cy + h - c)]
+}
+
+func trace(_ ctx: CGContext, _ points: [CGPoint]) {
+    ctx.beginPath()
+    ctx.addLines(between: points)
+    ctx.closePath()
+}
+
+/// The whole icon, full bleed, in a square of `side` points with the origin at the bottom left: one emerald-cut stone
+/// seen from above and lit from the upper left, on a deep green tile. The tile carries no border of its own, because
+/// iOS cuts the icon to its own corner shape and a drawn border would not line up with it.
 func drawIcon(_ ctx: CGContext, side s: CGFloat) {
-    let tile = CGGradient(colorsSpace: space, colors: [tileTop, tileBottom] as CFArray, locations: [0, 1])!
-    ctx.drawLinearGradient(tile, start: CGPoint(x: s * 0.5, y: s), end: CGPoint(x: s * 0.5, y: 0),
-                           options: [.drawsAfterEndLocation, .drawsBeforeStartLocation])
-    let glow = CGGradient(colorsSpace: space, colors: [rgb(0.063, 0.725, 0.506, 0.22), rgb(0.063, 0.725, 0.506, 0)] as CFArray,
-                          locations: [0, 1])!
+    ctx.drawLinearGradient(gradient([tileTop, tileMiddle, tileBottom]),
+                           start: CGPoint(x: s * 0.3, y: s), end: CGPoint(x: s * 0.7, y: 0),
+                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
     let middle = CGPoint(x: s * 0.5, y: s * 0.5)
-    ctx.drawRadialGradient(glow, startCenter: middle, startRadius: 0, endCenter: middle, endRadius: s * 0.55, options: [])
+    ctx.drawRadialGradient(gradient([hex(0x34D399, 0.20), hex(0x34D399, 0)]),
+                           startCenter: middle, startRadius: 0, endCenter: middle, endRadius: s * 0.5, options: [])
 
-    // Nudged left and up of the true centre: the bar makes the right side heavier.
-    let cx = s * 0.485, cy = s * 0.51
-    let weight = s * 0.11
-    let radius = s * 0.25
-    let outer = radius + weight / 2
-    let dotRadius = s * 0.047
-    // The ring runs from the upper end of the opening round to where it meets the bar's lower edge.
-    let ring = CGMutablePath()
-    ring.addArc(center: CGPoint(x: cx, y: cy), radius: radius, startAngle: .pi * 0.24,
-                endAngle: 2 * .pi - asin((weight / 2) / outer), clockwise: false)
-    let ringShape = ring.copy(strokingWithWidth: weight, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
-    let barStart = s * 0.105
-    let barEnd = (outer * outer - (weight / 2) * (weight / 2)).squareRoot()
-    let bar = CGPath(rect: CGRect(x: cx + barStart, y: cy - weight / 2, width: barEnd - barStart, height: weight), transform: nil)
-    let dot = CGPath(ellipseIn: CGRect(x: cx - dotRadius, y: cy - dotRadius, width: dotRadius * 2, height: dotRadius * 2), transform: nil)
-    let glyph = ringShape.union(bar, using: .winding).union(dot, using: .winding)
+    // A hair below the middle, to balance the pale top facet.
+    let cx = s * 0.5, cy = s * 0.494
+    let outer = octagon(cx, cy, halfWidth: s * 0.305, halfHeight: s * 0.365, cut: s * 0.112)
+    let table = octagon(cx, cy, halfWidth: s * 0.178, halfHeight: s * 0.245, cut: s * 0.06)
 
     ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.008), blur: s * 0.02, color: rgb(0, 0, 0, 0.25))
-    ctx.addPath(glyph)
-    ctx.setFillColor(emerald)
+    ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.02), blur: s * 0.045, color: hex(0x000000, 0.55))
+    ctx.setFillColor(hex(0x047857))
+    trace(ctx, outer)
     ctx.fillPath()
     ctx.restoreGState()
 
+    // The four bevels between the outline and the table, by corner index: top lightest, bottom darkest.
+    func bevel(_ corners: [Int], _ color: UInt32) {
+        ctx.setFillColor(hex(color))
+        trace(ctx, corners.map { outer[$0] } + corners.reversed().map { table[$0] })
+        ctx.fillPath()
+    }
+    bevel([7, 0, 1, 2], 0xD1FAE5)
+    bevel([2, 3], 0x34D399)
+    bevel([3, 4, 5, 6], 0x059669)
+    bevel([6, 7], 0x6EE7B7)
+
+    // The table is the dark step that makes the bevels read, with one glint across its upper left.
     ctx.saveGState()
-    ctx.addPath(glyph)
+    trace(ctx, table)
     ctx.clip()
-    let fill = CGGradient(colorsSpace: space, colors: [rgb(0.431, 0.941, 0.753), rgb(0.204, 0.827, 0.600), emerald] as CFArray,
-                          locations: [0, 0.45, 1])!
-    ctx.drawLinearGradient(fill, start: CGPoint(x: cx, y: cy + radius + weight), end: CGPoint(x: cx, y: cy - radius - weight), options: [])
+    ctx.drawLinearGradient(gradient([hex(0x0B9466), hex(0x034C39)]),
+                           start: CGPoint(x: cx - s * 0.12, y: cy + s * 0.24), end: CGPoint(x: cx + s * 0.12, y: cy - s * 0.24),
+                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    let gx = cx - s * 0.12, gy = cy + s * 0.13, reach = s * 0.6, width = s * 0.06
+    ctx.setFillColor(hex(0xFFFFFF, 0.2))
+    trace(ctx, [CGPoint(x: gx - reach, y: gy - reach), CGPoint(x: gx - reach + width, y: gy - reach),
+                CGPoint(x: gx + reach + width, y: gy + reach), CGPoint(x: gx + reach, y: gy + reach)])
+    ctx.fillPath()
     ctx.restoreGState()
 }
 
@@ -74,17 +104,16 @@ func render(pixels: Int, macStyle: Bool) -> CGImage {
         let art = side * 0.8125
         let rect = CGRect(x: (side - art) / 2, y: (side - art) / 2, width: art, height: art)
         let shape = CGPath(roundedRect: rect, cornerWidth: art * 0.2237, cornerHeight: art * 0.2237, transform: nil)
+        // The tile is drawn once, as one layer, and the layer casts the shadow. Filling the shape first to cast it and
+        // then drawing the tile over that fill leaves a dark hairline where the two antialiased edges overlap.
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: -side * 0.01), blur: side * 0.02, color: rgb(0, 0, 0, 0.3))
-        ctx.addPath(shape)
-        ctx.setFillColor(tileBottom)
-        ctx.fillPath()
-        ctx.restoreGState()
-        ctx.saveGState()
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         ctx.addPath(shape)
         ctx.clip()
         ctx.translateBy(x: rect.minX, y: rect.minY)
         drawIcon(ctx, side: art)
+        ctx.endTransparencyLayer()
         ctx.restoreGState()
     } else {
         drawIcon(ctx, side: side)
