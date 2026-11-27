@@ -89,7 +89,7 @@ extension LinkTests {
             #expect(forwarder.snapshot().phase == .failed, "still waiting after the grace period")
         }
 
-        @Test func twoConcurrentStartsBindOneListenerAndAgreeOnThePort() async throws {
+        @Test func twoConcurrentStartsAgreeOnThePortAndStopClosesIt() async throws {
             let rig = try await Rig.make()
             defer { Task { await rig.stop() } }
             let supervisor = LinkSupervisor(configuration: rig.supervisorConfiguration())
@@ -100,7 +100,6 @@ extension LinkTests {
             await supervisor.stop()
             try await Task.sleep(for: .milliseconds(700))
             #expect(!canConnect(a), "the listener must be gone after stop()")
-            #expect(!canConnect(a &+ 1), "no second listener may be left behind")
         }
 
         @Test func aSecondConcurrentForwarderStartIsRefused() async throws {

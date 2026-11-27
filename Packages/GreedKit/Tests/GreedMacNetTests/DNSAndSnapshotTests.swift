@@ -10,6 +10,8 @@ private final class FakeDNSServer: @unchecked Sendable {
     let fd: Int32
     let port: UInt16
     private let stop = Guarded<Bool>(false)
+    /// Signalled when the loop has closed the socket, which only the loop thread does.
+    private let finished = DispatchSemaphore(value: 0)
     private let received = Guarded<Int>(0)
     private let dropFirst: Int
     private let answer: [UInt8]
@@ -20,12 +22,16 @@ private final class FakeDNSServer: @unchecked Sendable {
         self.dropFirst = dropFirst
         self.wrongIDFirst = wrongIDFirst
         let s = socket(AF_INET, SOCK_DGRAM, 0)
+        guard s >= 0 else { throw TestFailure("socket") }
         var a = sockaddr_in()
         a.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         a.sin_family = sa_family_t(AF_INET)
         inet_pton(AF_INET, "127.0.0.1", &a.sin_addr)
         let rc = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
-        guard rc == 0 else { throw TestFailure("bind") }
+        guard rc == 0 else {
+            close(s)
+            throw TestFailure("bind")
+        }
         var bound = sockaddr_in()
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(s, $0, &length) } }
@@ -41,11 +47,14 @@ private final class FakeDNSServer: @unchecked Sendable {
 
     func shutdown() {
         stop.with { $0 = true }
-        Thread.sleep(forTimeInterval: 0.15)
-        close(fd)
+        _ = finished.wait(timeout: .now() + 2)
     }
 
     private func loop() {
+        defer {
+            close(fd)
+            finished.signal()
+        }
         while !stop.with({ $0 }) {
             var buffer = [UInt8](repeating: 0, count: 512)
             var peer = sockaddr_in()
