@@ -565,9 +565,13 @@ extension LinkTests {
                 if let at = await supervisor.current().lastProbeAt, at != first { probes.insert(at) }
                 return probes.count >= 6
             })
-            let full = Self.misses(seen, after: before).filter(\.phoneAtConnectionLimit)
+            let published = Self.misses(seen, after: before)
+            let full = published.filter(\.phoneAtConnectionLimit)
             #expect(!full.isEmpty)
-            #expect(Self.misses(seen, after: before).allSatisfy { $0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject })
+            #expect(
+                published.allSatisfy { $0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject },
+                "first bad publish of \(published.count): \(published.first { !($0.link == .lan && $0.state == .ready && !$0.forwarder.fastReject) }.map(describeLink) ?? "-")"
+            )
             #expect(full.allSatisfy { $0.lan.lastError == nil })
 
             front.set(.forward)
@@ -984,9 +988,15 @@ extension LinkTests {
             defer { Task { await supervisor.stop() } }
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && $0.usbSilent })
 
+            // The wake-up that usbmuxd's first report schedules lands during the first silent probe and makes the pass after
+            // it re-probe the cable once. That probe is not what this test is about, and it must meet the silent cable: the
+            // cable's fate is fixed when the connect arrives, so the cable is only changed after that connect has.
+            _ = await waitUntil(timeout: 2) { mux.counters.connects >= 2 }
+
             // The cable would answer now, but the failure it gave is remembered for an hour.
             mux.faults.acceptThenSilent = false
             try await Task.sleep(for: .milliseconds(1000))
+            let connectsBefore = mux.counters.connects
             cont.yield(())
             try await Task.sleep(for: .milliseconds(3000))
             let after = await supervisor.current()
@@ -994,6 +1004,7 @@ extension LinkTests {
                 after.link == .lan && after.usbSilent,
                 "a network change must not re-probe the cable; \(describeLink(after)); usbmux connects \(mux.counters.connects)"
             )
+            #expect(mux.counters.connects == connectsBefore, "the network change dialled the cable")
 
             await supervisor.probeNow()
             #expect(await reaches(supervisor, timeout: 15) { $0.link == .usb && $0.state == .ready && !$0.usbSilent })

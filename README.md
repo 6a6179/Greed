@@ -188,7 +188,7 @@ You need macOS with Xcode 26.5 selected and [XcodeGen](https://github.com/yonask
 ```sh
 make ipa          # build/out/Greed-<version>-unsigned.ipa, then lint it
 make mac          # build/out/Greed-<version>-macOS-arm64.zip, ad-hoc signed
-make test         # swift test for Packages/GreedKit
+make test         # swift test for Packages/GreedKit (the two load tests run last, by themselves)
                   # also: ios-test, mac-test, engine-test, smoke
 make gen          # generate Greed.xcodeproj from project.yml (not committed)
 make clean
