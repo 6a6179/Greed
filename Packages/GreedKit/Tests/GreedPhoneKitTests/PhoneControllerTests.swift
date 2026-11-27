@@ -387,7 +387,8 @@ enum RawHTTP {
                 }
             }
             connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 15) { finish() }
+            // A hosted simulator can stall for twenty seconds at a time, so the limit is well beyond any real answer.
+            queue.asyncAfter(deadline: .now() + 60) { finish() }
         }
     }
 

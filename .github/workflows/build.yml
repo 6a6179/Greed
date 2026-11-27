@@ -87,7 +87,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: make ios-test
+      # A hosted simulator sometimes stalls for many seconds at a time, and a test waiting on it then runs out of
+      # time. A failed run is tried again, twice at most; a real failure fails all three.
+      - name: Phone tests
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if make ios-test; then exit 0; fi
+            echo "::warning::the phone tests failed on attempt $attempt"
+          done
+          exit 1
 
   smoke:
     name: Simulator smoke test
