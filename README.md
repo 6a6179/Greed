@@ -201,7 +201,7 @@ The version is the nearest `v*` git tag with the `v` and any `-suffix` removed, 
 
 The `build` workflow runs on pushes to `main`, pull requests, `v*` tags and manual dispatch. It builds the IPA and uploads it, builds the Mac zip and uploads it with `SHA256SUMS.txt`, then runs the tests, so a failing test still leaves the files on the run page. The IPA is uploaded as a plain `.ipa`. The Mac zip and `SHA256SUMS.txt` go in an artifact named `greed-extras`. Separate jobs run the phone tests in the simulator and, outside pull requests, the smoke test, which is allowed to fail. No signing material exists in CI.
 
-A release is made by pushing a tag. Once the build and the phone tests pass, the unsigned IPA, the Mac zip and `SHA256SUMS.txt` are attached to a GitHub release with generated notes, marked prerelease if the tag contains a hyphen. The debug-symbols zip stays on the run page.
+A release is made by pushing a tag. Once the build and the phone tests pass, the unsigned IPA, the Mac zip and `SHA256SUMS.txt` are attached to a GitHub release, marked prerelease if the tag contains a hyphen. The text of the release is that version's section of [CHANGELOG.md](CHANGELOG.md), and a tag without one fails. The debug-symbols zip stays on the run page.
 
 Versions start at 1.0. A small update adds 0.0.1 (1.0.1), a medium one adds 0.1 (1.1), a major one adds 1.0 (2.0). Between tags, builds from `main` keep the last version and only the build number grows.
 

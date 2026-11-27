@@ -30,6 +30,10 @@ jobs:
           # The tunnel engine (hev-socks5-tunnel and its four nested submodules) is built from source by `make mac`.
           submodules: recursive
           persist-credentials: false
+      # A tag without its section in CHANGELOG.md would be a release with nothing to say, so that stops here.
+      - name: Release notes exist
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: scripts/release-notes.sh "$GITHUB_REF_NAME" > /dev/null
       - name: Toolchain
         run: |
           xcodebuild -version
@@ -125,6 +129,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The checkout comes first: it cleans the folder, and the files to publish are downloaded into it afterwards.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The text of the release is this version's section of CHANGELOG.md.
+      - name: Release notes
+        run: scripts/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md" && cat "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
@@ -137,6 +148,6 @@ jobs:
             dist/*-unsigned.ipa
             dist/*-macOS-arm64.zip
             dist/SHA256SUMS.txt
-          generate_release_notes: true
+          body_path: ${{ runner.temp }}/notes.md
           fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
