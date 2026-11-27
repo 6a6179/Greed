@@ -89,13 +89,14 @@ public struct LanProber: Sendable {
             return .failed("\(error)")
         }
         // The stream is already authenticated; hand it to the client exactly once.
-        let client = PhoneClient(
+        var client = PhoneClient(
             dialer: PhoneDialer(label: "authenticated \(candidate)") { _ in
                 guard let stream = connection.take() else { throw UsbmuxError.closed }
                 return stream
             },
             deadline: requestDeadline, silenceDeadline: requestDeadline
         )
+        client.readsHangUpAsClosed = true
         do {
             let status = try await client.status()
             guard status.apiVersion == Wire.apiVersion else { return .apiMismatch(status.apiVersion) }
@@ -103,9 +104,10 @@ public struct LanProber: Sendable {
             return .authenticated(status)
         } catch let error as PhoneClientError {
             switch error {
-            case .closedWithoutResponse: return .rejected("the phone closed the connection after the challenge was answered (wrong or rotated token, or LAN access is off)")
-            // The phone ends a failed challenge with a reset as often as with an orderly close.
-            case .dial(.socketUnavailable(let why)) where why.contains("reset by peer"): return .rejected("the phone reset the connection after the challenge was answered (wrong or rotated token)")
+            // The phone ends a failed challenge by dropping the connection. The client reports every way the system shows
+            // that, an orderly close or a reset seen on the read or on the write, as one case, and only when no byte of an
+            // answer arrived. Silence, a timeout and a break in the middle of a response are other cases.
+            case .closedWithoutResponse: return .rejected("the phone ended the connection after the challenge was answered (wrong or rotated token, or the connection dropped)")
             case .silent, .timeout: return .failed("the phone did not answer after authentication")
             case .http(status: 503, error: nil): return .atCapacity
             default: return .failed(error.description)

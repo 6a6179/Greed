@@ -202,6 +202,7 @@ public enum TCPLink {
             case .timeout: return "timed out"
             case .closed: return "closed"
             case .cancelled: return "cancelled"
+            case .peerEnded: return e.peerEndedText ?? "connection ended"
             case .failed(let why): return why
             }
         }

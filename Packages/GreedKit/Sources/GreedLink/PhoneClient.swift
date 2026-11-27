@@ -9,7 +9,7 @@ public enum PhoneClientError: Error, Sendable, Equatable, CustomStringConvertibl
     case dial(UsbmuxError)
     /// The stream opened and then no byte came back within the silence deadline: the app is suspended or wedged.
     case silent
-    /// The phone accepted and closed without answering.
+    /// The phone accepted and then ended the connection (closed it, or reset it) before any byte of an answer came.
     case closedWithoutResponse
     case timeout
     case malformedResponse(String)
@@ -42,6 +42,10 @@ public struct PhoneClient: Sendable {
     public var deadline: Double
     /// How long the phone may stay completely silent after the request before it counts as suspended.
     public var silenceDeadline: Double
+    /// Whether a reset, a missing connection or a broken pipe on the first request counts as the phone ending the
+    /// connection instead of answering. Only a stream that was authenticated first (the LAN) can read it that way; on
+    /// other streams such an error is trouble with the transport and stays a failure.
+    public var readsHangUpAsClosed = false
 
     public init(dialer: PhoneDialer, deadline: Double = 10, silenceDeadline: Double = 2) {
         self.dialer = dialer
@@ -129,10 +133,16 @@ public struct PhoneClient: Sendable {
 
         let silence = silenceDeadline
         let total = deadline
+        let hangUpIsClosed = readsHangUpAsClosed
         do {
             return try await withDeadline(total, onExpire: { connection.cancel() }) {
-                try await connection.sendAll(request)
-                return try await Self.readResponse(from: connection, silenceDeadline: silence)
+                // A connection the phone has already dropped fails the write instead of the read; it is the same event.
+                do {
+                    try await connection.sendAll(request)
+                } catch StreamError.peerEnded where hangUpIsClosed {
+                    throw PhoneClientError.closedWithoutResponse
+                }
+                return try await Self.readResponse(from: connection, silenceDeadline: silence, hangUpIsClosed: hangUpIsClosed)
             }
         } catch let error as PhoneClientError {
             throw error
@@ -145,7 +155,7 @@ public struct PhoneClient: Sendable {
         }
     }
 
-    private static func readResponse(from connection: NWConnection, silenceDeadline: Double) async throws -> PhoneResponse {
+    private static func readResponse(from connection: NWConnection, silenceDeadline: Double, hangUpIsClosed: Bool) async throws -> PhoneResponse {
         var buffer: [UInt8] = []
         var parsed: (status: Int, headers: [String: String], bodyStart: Int)?
         var first = true
@@ -164,6 +174,9 @@ public struct PhoneClient: Sendable {
                     }
                 } catch StreamError.timeout {
                     throw PhoneClientError.silent
+                } catch StreamError.peerEnded where hangUpIsClosed {
+                    // Reset before any byte of the response: the phone ended the connection instead of answering.
+                    throw PhoneClientError.closedWithoutResponse
                 }
                 first = false
             } else {

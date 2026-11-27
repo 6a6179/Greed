@@ -57,6 +57,7 @@ public enum UsbmuxError: Error, Sendable, Equatable, CustomStringConvertible {
             case .timeout: self = .timeout
             case .refused: self = .connectionRefused
             case .cancelled: self = .closed
+            case .peerEnded: self = .socketUnavailable(e.peerEndedText ?? "connection ended")
             case .failed(let why): self = .socketUnavailable(why)
             }
         case let e as Usbmux.DecodeError: self = .protocolViolation("\(e)")

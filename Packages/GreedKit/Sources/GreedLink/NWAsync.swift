@@ -12,6 +12,9 @@ public enum StreamError: Error, Sendable, Equatable {
     case timeout
     case cancelled
     case refused
+    /// The peer reset the connection or ended it. The system reports one hang-up as ECONNRESET, ENOTCONN or EPIPE,
+    /// depending on whether the reset had arrived before the call.
+    case peerEnded(POSIXErrorCode)
     case failed(String)
 
     init(_ error: NWError) {
@@ -19,11 +22,18 @@ public enum StreamError: Error, Sendable, Equatable {
             switch code {
             case .ECONNREFUSED: self = .refused
             case .ECANCELED: self = .cancelled
+            case .ECONNRESET, .ENOTCONN, .EPIPE: self = .peerEnded(code)
             default: self = .failed("\(error)")
             }
         } else {
             self = .failed("\(error)")
         }
+    }
+
+    /// The system's own wording for a hang-up.
+    var peerEndedText: String? {
+        if case .peerEnded(let code) = self { return "\(code): \(String(cString: strerror(code.rawValue)))" }
+        return nil
     }
 }
 
