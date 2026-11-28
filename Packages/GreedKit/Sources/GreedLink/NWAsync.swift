@@ -131,23 +131,60 @@ extension NWConnection {
     }
 }
 
+/// Which came first for one `withDeadline`: the body's end or the deadline. Decided once, under a lock.
+final class DeadlineRace: Sendable {
+    private enum State { case running, bodyEnded, expired }
+    private let state = Mutex(State.running)
+
+    /// The body returned or threw. Changes nothing once the deadline has been taken.
+    func bodyEnded() { state.withLock { if $0 == .running { $0 = .bodyEnded } } }
+
+    /// The deadline passed. True when the body was still running, which is the only time its connection is cancelled.
+    func expire() -> Bool {
+        state.withLock {
+            guard $0 == .running else { return false }
+            $0 = .expired
+            return true
+        }
+    }
+
+    var expired: Bool { state.withLock { $0 == .expired } }
+}
+
 /// Runs `body` and, if it has not finished after `seconds`, calls `onExpire` (which must make `body` return promptly,
 /// normally by cancelling a connection) and throws `StreamError.timeout`.
+///
+/// A body ended by `onExpire` comes back looking like the peer's orderly end or like an error, and it can come back
+/// before the timer does. Whatever it brings then is the deadline's doing and is reported as the timeout. And once a
+/// body's end has been recorded, a deadline that passes a moment later cancels nothing.
 public func withDeadline<T: Sendable>(
     _ seconds: Double, onExpire: @escaping @Sendable () -> Void, _ body: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T?.self) { group in
-        group.addTask { try await body() }
+    let race = DeadlineRace()
+    return try await withThrowingTaskGroup(of: T?.self) { group in
+        group.addTask {
+            defer { race.bodyEnded() }
+            return try await body()
+        }
         group.addTask {
             try await Task.sleep(for: .seconds(seconds))
-            onExpire()
+            if race.expire() { onExpire() }
             return nil
         }
         defer { group.cancelAll() }
-        guard let first = try await group.next() else { throw StreamError.timeout }
-        if let value = first { return value }
-        _ = try? await group.next()
-        throw StreamError.timeout
+        // The timer ends with nil, which is not an answer: the body's own end is waited for either way.
+        var outcome: Result<T, any Error>?
+        while outcome == nil {
+            do {
+                guard let ended = try await group.next() else { break }
+                if let value = ended { outcome = .success(value) }
+            } catch {
+                outcome = .failure(error)
+            }
+        }
+        if race.expired { throw StreamError.timeout }
+        guard let outcome else { throw StreamError.timeout }
+        return try outcome.get()
     }
 }
 #endif
