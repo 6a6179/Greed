@@ -40,7 +40,7 @@ public enum PhoneState: String, Sendable, Codable, CaseIterable {
 /// One probe's raw result, before hysteresis.
 public enum ProbeOutcome: Sendable, Equatable {
     case status(StatusResponse)
-    /// The paired phone answered the LAN check after authentication with "too many connections": present and serving, only full.
+    /// The phone answered the LAN check with "too many connections": present and serving, only full.
     case phoneFull
     case apiMismatch(version: Int)
     case noDevice
@@ -50,7 +50,7 @@ public enum ProbeOutcome: Sendable, Equatable {
     case closedWithoutResponse
     case failed(String)
     /// A LAN link that worked is gone and the Mac is no longer on a network where the phone answered. The text is the
-    /// same "LAN link lost" detail a `failed` carries.
+    /// same "Hotspot link lost" detail a `failed` carries.
     case offNetwork(String)
 
     /// The soak log's class names.

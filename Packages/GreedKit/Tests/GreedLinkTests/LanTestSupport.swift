@@ -28,16 +28,15 @@ final class ScriptedProvider: ControlProvider {
 }
 
 /// The real `ProxyEngine` with LAN access on. A client that connects over `::1` is rewritten to look like a LAN peer, and
-/// one over `127.0.0.1` stays loopback, so the same listener is both the USB side (pairing) and the LAN side (challenge).
+/// one over `127.0.0.1` stays loopback, so the same listener is both the USB side (the cable) and the LAN side (the hotspot).
 struct LanPhone {
     let engine: ProxyEngine
     let port: UInt16
     let instanceID: String
-    let token: AuthToken
     let provider: ScriptedProvider
 
     static func start(
-        lanAccess: LanAccess = .authenticated, instanceID: String = "lan-test-instance", surveyInterfaces: [InterfaceSurveyEntry] = []
+        lanAccess: LanAccess = .on, instanceID: String = "lan-test-instance", surveyInterfaces: [InterfaceSurveyEntry] = []
     ) async throws -> LanPhone {
         let provider = ScriptedProvider(interfaces: surveyInterfaces)
         let rewrite: @Sendable (GreedProtocol.IPAddress?) -> GreedProtocol.IPAddress? = { peer in
@@ -49,15 +48,14 @@ struct LanPhone {
             synthesizer: SystemAddressSynthesizer(), provider: provider, log: nil, heartbeatClock: SystemHeartbeatClock(),
             testing: EngineTesting(peerAddress: rewrite)
         )
-        let token = AuthToken.generate()
         var limits = ProxyLimits()
         limits.tickInterval = 0.05
         let security = SecurityConfig(bindStrategy: .loopbackOnly, lanAccess: lanAccess, targetGuardEnabled: false)
-        try await engine.start(ProxyConfiguration(port: 0, lab: .simulatorDefault, security: security, instanceID: instanceID, token: token, limits: limits))
+        try await engine.start(ProxyConfiguration(port: 0, lab: .simulatorDefault, security: security, instanceID: instanceID, limits: limits))
         for _ in 0..<500 {
             let snap = await engine.snapshot()
             if snap.listener.state == .ready, let port = snap.listener.port {
-                return LanPhone(engine: engine, port: port, instanceID: instanceID, token: token, provider: provider)
+                return LanPhone(engine: engine, port: port, instanceID: instanceID, provider: provider)
             }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -65,8 +63,6 @@ struct LanPhone {
     }
 
     func stop() async { await engine.stop() }
-
-    var pairing: PairRecord { PairRecord(instanceID: instanceID, token: token.base64URL, port: port, addresses: []) }
 
     /// The LAN side: `::1` is a LAN peer to the engine. No interface, so the socket is not bound.
     func candidate(interface: String? = nil) -> LinkCandidate {
@@ -123,8 +119,8 @@ func temporaryDirectory(_ name: String = "dir") throws -> URL {
     return url
 }
 
-/// A loopback server that does something odd right after accepting, to test the client side of the handshake.
-final class GreetingServer: Sendable {
+/// A loopback server that does something odd right after accepting, to test how the client takes a peer that is not the phone.
+final class OddPeer: Sendable {
     enum Behavior: Sendable { case silent, garbage, closeAtOnce }
 
     let port: UInt16
@@ -136,7 +132,7 @@ final class GreetingServer: Sendable {
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
         let listener = try wanted.map { try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: $0)!) } ?? NWListener(using: parameters)
-        let queue = DispatchQueue(label: "app.greed.greeting-server")
+        let queue = DispatchQueue(label: "app.greed.odd-peer")
         let held = held
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
@@ -183,9 +179,8 @@ final class LanFront: Sendable {
         case forward
         /// Close every connection at once: nothing answers.
         case drop
-        /// The previous app build at its connection cap: the challenge is sent and answered, then the status request gets a
-        /// bare 503.
-        case oldPhoneAtCapacity
+        /// A phone at its connection cap: the status request gets a bare 503.
+        case phoneAtCapacity
     }
 
     let port: UInt16
@@ -193,7 +188,7 @@ final class LanFront: Sendable {
     private let mode = Locked<Mode>(.forward)
     private let held = Locked<[NWConnection]>([])
 
-    init(upstreamPort: UInt16, token: AuthToken, instanceID: String) async throws {
+    init(upstreamPort: UInt16) async throws {
         let parameters = NWParameters.tcp
         parameters.requiredInterfaceType = .loopback
         let listener = try NWListener(using: parameters)
@@ -211,8 +206,8 @@ final class LanFront: Sendable {
                 held.withLock { $0.append(upstream) }
                 Self.pump(connection, to: upstream)
                 Self.pump(upstream, to: connection)
-            case .oldPhoneAtCapacity:
-                Self.refuse(connection, token: token, instanceID: instanceID)
+            case .phoneAtCapacity:
+                Self.refuse(connection)
             }
         }
         port = try await withCheckedThrowingContinuation { continuation in
@@ -247,41 +242,16 @@ final class LanFront: Sendable {
         }
     }
 
-    /// Checks the answer to the challenge the way the phone does, then replies 503 to whatever follows.
-    private static func refuse(_ connection: NWConnection, token: AuthToken, instanceID: String) {
-        // The nonce is the phone's own, so the server value that sent the challenge is the one that must verify the answer.
-        let server = Locked(LANAuthServer(token: token, instanceID: instanceID))
-        let challenge = server.withLock { Data($0.challengeBytes) }
-        connection.send(content: challenge, completion: .contentProcessed { _ in })
-        func reply() {
-            connection.send(content: Data(Replies.http(status: 503)), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
-        }
-        func read(authenticated: Bool) {
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
-                if let data, !data.isEmpty {
-                    if authenticated {
-                        reply()
-                        return
-                    }
-                    switch server.withLock({ $0.receive(data) }) {
-                    case .needMore: break
-                    case .failed:
-                        connection.cancel()
-                        return
-                    case .authenticated(let residual):
-                        if !residual.isEmpty {
-                            reply()
-                            return
-                        }
-                        if !isComplete, error == nil {
-                            read(authenticated: true)
-                            return
-                        }
-                    }
-                }
-                if isComplete || error != nil { connection.cancel() } else { read(authenticated: authenticated) }
+    /// Reads the request, then replies 503 with no body, as a phone that holds the Mac to a cap does.
+    private static func refuse(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
+            if let data, !data.isEmpty {
+                connection.send(content: Data(Replies.http(status: 503)), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
+            } else if isComplete || error != nil {
+                connection.cancel()
+            } else {
+                refuse(connection)
             }
         }
-        read(authenticated: false)
     }
 }

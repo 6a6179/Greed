@@ -244,7 +244,6 @@ extension LinkTests {
             _ = try await client.survey()
             #expect(String(decoding: try await client.selftest(), as: UTF8.self).contains("fake"))
             #expect(!(try await client.export()).isEmpty)
-            #expect(try await client.pair().apiVersion == Wire.apiVersion)
         }
 
         @Test func theSpeedQueryIsSentOnlyWhenAsked() async throws {

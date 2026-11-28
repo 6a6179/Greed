@@ -103,7 +103,7 @@ extension AppModel {
             if let port = f.port { forwarder["port"] = port }
             out["forwarder"] = forwarder
             out["lan"] = [
-                "paired": s.lan.paired, "candidates": s.lan.candidates.count, "bypassedBytes": s.lan.bypassedBytes,
+                "candidates": s.lan.candidates.count, "bypassedBytes": s.lan.bypassedBytes,
                 "hotspotInterfaces": s.lan.hotspotInterfaces, "phoneLanAccess": s.lan.phoneLanAccess?.rawValue ?? "unknown",
             ] as [String: Any]
         }

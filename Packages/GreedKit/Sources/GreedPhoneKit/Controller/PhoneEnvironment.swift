@@ -7,7 +7,7 @@ import GreedProxy
 public struct PhoneEnvironment {
     public var launch: LaunchOptions
     public var defaults: UserDefaults
-    public var pairingDirectory: URL
+    public var instanceDirectory: URL
     public var logDirectory: URL
     public var isSimulator: Bool
     public var appVersion: String
@@ -20,14 +20,14 @@ public struct PhoneEnvironment {
     public var limits: ProxyLimits
 
     public init(
-        launch: LaunchOptions, defaults: UserDefaults, pairingDirectory: URL, logDirectory: URL, isSimulator: Bool,
+        launch: LaunchOptions, defaults: UserDefaults, instanceDirectory: URL, logDirectory: URL, isSimulator: Bool,
         appVersion: String, gitSHA: String, signing: SigningInfo, audit: InfoPlistAudit,
         endpoints: DiagnosticsEndpoints = DiagnosticsEndpoints(), port: UInt16 = Wire.phoneProxyPort,
         limits: ProxyLimits = ProxyLimits()
     ) {
         self.launch = launch
         self.defaults = defaults
-        self.pairingDirectory = pairingDirectory
+        self.instanceDirectory = instanceDirectory
         self.logDirectory = logDirectory
         self.isSimulator = isSimulator
         self.appVersion = appVersion
@@ -54,7 +54,7 @@ public struct PhoneEnvironment {
         return PhoneEnvironment(
             launch: launch,
             defaults: defaults,
-            pairingDirectory: PairingStore.defaultDirectory(),
+            instanceDirectory: InstanceStore.defaultDirectory(),
             logDirectory: documents.appendingPathComponent("Greed/logs", isDirectory: true),
             isSimulator: simulator,
             appVersion: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",

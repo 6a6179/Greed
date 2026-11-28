@@ -85,7 +85,7 @@ struct Presentation: Equatable {
         }
         if snapshot.phoneAtConnectionLimit { warnings.append("iPhone at its connection limit.") }
         if snapshot.usbSilent, snapshot.link == .lan {
-            notes.append("USB silent. Using LAN.")
+            notes.append("USB silent. Using hotspot.")
         }
         if snapshot.state == .hotspotActive, !snapshot.warnings.contains(where: { $0.kind == .hotspotActive }) {
             notes.append("Hotspot on.")
@@ -105,7 +105,7 @@ struct Presentation: Equatable {
         // The header says what the link says, also while a mode is being switched on; the button's spinner shows the switch.
         if base.glyph == .ready {
             // The mode is visible in the mode bar. A link is named only when it really is the LAN.
-            headline = snapshot.link == .lan ? "On · LAN" : snapshot.isSimulator ? "On · Simulator" : "On"
+            headline = snapshot.link == .lan ? "On · Hotspot" : snapshot.isSimulator ? "On · Simulator" : "On"
         } else if base.glyph == .problem, input.mode.failPolicyMode != nil, input.switchingTo == nil {
             // Switching a mode on is not the phone going away, so no consequence is claimed meanwhile.
             consequence = input.killSwitch ? "Traffic paused until iPhone returns." : "Switching off in \(Int(KillSwitchPolicy.graceSeconds)) s."

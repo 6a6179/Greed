@@ -43,7 +43,7 @@ public struct PhoneClient: Sendable {
     /// How long the phone may stay completely silent after the request before it counts as suspended.
     public var silenceDeadline: Double
     /// Whether a reset, a missing connection or a broken pipe on the first request counts as the phone ending the
-    /// connection instead of answering. Only a stream that was authenticated first (the LAN) can read it that way; on
+    /// connection instead of answering. Only a LAN stream can read it that way (a phone that refuses a peer hangs up); on
     /// other streams such an error is trouble with the transport and stays a failure.
     public var readsHangUpAsClosed = false
 
@@ -62,7 +62,6 @@ public struct PhoneClient: Sendable {
     public func time() async throws -> TimeResponse { try await get(.time) }
     public func survey() async throws -> SurveyResponse { try await get(.survey) }
     public func config() async throws -> ConfigResponse { try await get(.config) }
-    public func pair() async throws -> PairResponse { try await get(.pair) }
 
     public func putConfig(_ lab: LabConfig) async throws -> ConfigResponse {
         try decode(try await send(.put, .config, body: try GreedJSON.encode(lab)))

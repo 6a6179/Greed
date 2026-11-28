@@ -44,21 +44,12 @@ public enum TCPLinkError: Error, Equatable, CustomStringConvertible {
     /// The named interface is not one the system offers for connections, so the socket cannot be bound to it.
     case interfaceUnavailable(String)
     case unreachable(String)
-    /// The peer closed before it sent a challenge: LAN access is off on the phone, or the peer is not Greed.
-    case closedBeforeChallenge
-    /// The peer sent bytes that are not the challenge.
-    case notAChallenge
-    /// The challenge did not arrive in time.
-    case challengeTimeout
 
     public var description: String {
         switch self {
         case .badAddress(let a): "not a usable address: \(a)"
         case .interfaceUnavailable(let i): "interface \(i) is not available for connections"
         case .unreachable(let why): "could not connect: \(why)"
-        case .closedBeforeChallenge: "the peer closed the connection before challenging (LAN access is probably off on the phone)"
-        case .notAChallenge: "the peer did not send a Greed challenge"
-        case .challengeTimeout: "no challenge arrived in time (not a Greed phone, or LAN access is off)"
         }
     }
 }
@@ -122,12 +113,9 @@ public struct SystemInterfaceResolver: InterfaceResolver {
     }
 }
 
-/// The client half of the LAN leg: a TCP connection bound to one interface, then the HMAC challenge-response. Afterwards
-/// the stream is an ordinary proxy connection to the phone, so `Relay` and `PhoneClient` use it as they use a usbmux one.
+/// The client half of the LAN leg: a TCP connection bound to one interface. The stream is an ordinary proxy connection
+/// to the phone, so `Relay` and `PhoneClient` use it as they use a usbmux one.
 public enum TCPLink {
-    /// What the phone gives a client to answer its challenge.
-    public static let defaultAuthDeadline = Wire.Limits.lanAuthDeadline
-
     /// The parameters for dialling `candidate`: bound to its interface when it names one.
     static func connectionParameters(for candidate: LinkCandidate, resolver: any InterfaceResolver) async throws -> NWParameters {
         let parameters = NWParameters.tcp
@@ -143,7 +131,7 @@ public enum TCPLink {
             } else if let interface = await resolver.resolve(name: name) {
                 parameters.requiredInterface = interface
             } else {
-                // Never fall back to an unbound socket: that would send the token's proof out of whatever interface routing picks.
+                // Never fall back to an unbound socket: that would send the traffic out of whatever interface routing picks.
                 throw TCPLinkError.interfaceUnavailable(name)
             }
         }
@@ -151,8 +139,8 @@ public enum TCPLink {
     }
 
     public static func connect(
-        to candidate: LinkCandidate, token: AuthToken, instanceID: String, resolver: any InterfaceResolver = SystemInterfaceResolver(),
-        queue: DispatchQueue, connectTimeout: Double = 4, authDeadline: Double = TCPLink.defaultAuthDeadline
+        to candidate: LinkCandidate, resolver: any InterfaceResolver = SystemInterfaceResolver(), queue: DispatchQueue,
+        connectTimeout: Double = 4
     ) async throws -> NWConnection {
         guard let port = NWEndpoint.Port(rawValue: candidate.port) else { throw TCPLinkError.badAddress("port 0") }
         let parameters = try await connectionParameters(for: candidate, resolver: resolver)
@@ -172,37 +160,7 @@ public enum TCPLink {
             if let name = candidate.interface { resolver.invalidate(name: name) }
             throw TCPLinkError.unreachable(Self.describe(error))
         }
-        do {
-            try await respondToChallenge(on: connection, token: token, instanceID: instanceID, deadline: authDeadline)
-        } catch {
-            connection.cancel()
-            throw error
-        }
         return connection
-    }
-
-    /// Reads the phone's greeting (magic and nonce) and answers it. Returns once the answer is sent: whether the phone
-    /// accepted it is learned from the first byte of the proxy conversation, because the phone says nothing on success.
-    public static func respondToChallenge(on connection: NWConnection, token: AuthToken, instanceID: String, deadline: Double) async throws {
-        let greeting: [UInt8]
-        do {
-            greeting = try await withDeadline(deadline, onExpire: { connection.cancel() }) {
-                try await connection.receiveExactly(Wire.Auth.magic.count + Wire.Auth.nonceLength)
-            }
-        } catch StreamError.timeout {
-            throw TCPLinkError.challengeTimeout
-        } catch {
-            if case StreamError.closed = StreamError.from(error) { throw TCPLinkError.closedBeforeChallenge }
-            throw TCPLinkError.unreachable(Self.describe(error))
-        }
-        guard Array(greeting.prefix(Wire.Auth.magic.count)) == Wire.Auth.magic else { throw TCPLinkError.notAChallenge }
-        let nonce = Array(greeting.suffix(Wire.Auth.nonceLength))
-        let answer = LANAuth.response(token: token, nonce: nonce, instanceID: instanceID)
-        do {
-            try await connection.sendAll(answer)
-        } catch {
-            throw TCPLinkError.unreachable(Self.describe(error))
-        }
     }
 
     static func describe(_ error: any Error) -> String {
@@ -223,22 +181,16 @@ public enum TCPLink {
 func isLoopbackName(_ name: String) -> Bool { name.hasPrefix("lo") && name.dropFirst(2).allSatisfy(\.isNumber) }
 
 extension PhoneDialer {
-    /// The LAN path: bound TCP connection plus the challenge-response. The token never leaves this closure.
+    /// The LAN path: a bound TCP connection, spoken to at once.
     public static func lan(
-        candidate: LinkCandidate, pairing: PairRecord, resolver: any InterfaceResolver = CachingInterfaceResolver(),
-        connectTimeout: Double = 4, authDeadline: Double = TCPLink.defaultAuthDeadline
+        candidate: LinkCandidate, resolver: any InterfaceResolver = CachingInterfaceResolver(), connectTimeout: Double = 4
     ) -> PhoneDialer {
         PhoneDialer(label: "lan \(candidate)") { queue in
-            guard let token = pairing.authToken else { throw UsbmuxError.protocolViolation("stored token is not valid") }
             do {
-                return try await TCPLink.connect(
-                    to: candidate, token: token, instanceID: pairing.instanceID, resolver: resolver, queue: queue,
-                    connectTimeout: connectTimeout, authDeadline: authDeadline
-                )
+                return try await TCPLink.connect(to: candidate, resolver: resolver, queue: queue, connectTimeout: connectTimeout)
             } catch let error as TCPLinkError {
                 switch error {
                 case .unreachable(let why) where why == "connection refused": throw UsbmuxError.connectionRefused
-                case .challengeTimeout: throw UsbmuxError.timeout
                 default: throw UsbmuxError.protocolViolation(error.description)
                 }
             }

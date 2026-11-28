@@ -104,7 +104,7 @@ public struct BypassTracker: Sendable {
 public enum LeakWatch {
     /// Mac interfaces that face the phone's hotspot: where the default router is an address the phone lists for itself.
     /// (A hotspot makes the phone the router. No address is assumed, so this works whatever the carrier-side subnet is.)
-    public static func hotspotInterfaces(routers: [LinkCandidate], phoneAddresses: [PairAddress]) -> Set<String> {
+    public static func hotspotInterfaces(routers: [LinkCandidate], phoneAddresses: [PhoneAddress]) -> Set<String> {
         let phone = Set(phoneAddresses.map { InterfaceRules.strippedZone($0.address) })
         return Set(routers.compactMap { router in phone.contains(router.host) ? router.interface : nil })
     }
@@ -115,7 +115,7 @@ public enum LinkWarningKind: String, Sendable, Codable, Equatable {
     case hotspotActive
     /// Traffic on the hotspot-facing interface is not going through Greed.
     case hotspotBypass
-    /// LAN fallback is on in the Mac but the phone refuses LAN clients.
+    /// Hotspot fallback is on in the Mac but the phone refuses LAN clients.
     case lanNotArmed
 }
 
@@ -150,7 +150,7 @@ public enum LinkWarnings {
             ))
         }
         if lanEnabled, link == .usb, let phone, phone.lanAccess == .off {
-            out.append(LinkWarning(kind: .lanNotArmed, message: "LAN fallback is on here but LAN access is off on the phone, so it cannot take over if USB is unplugged."))
+            out.append(LinkWarning(kind: .lanNotArmed, message: "Hotspot access is off on the iPhone."))
         }
         return out
     }

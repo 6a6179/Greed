@@ -59,16 +59,6 @@ extension BindStrategy {
     }
 }
 
-extension LanAccess {
-    var title: String {
-        switch self {
-        case .off: "Off"
-        case .authenticated: "Token"
-        case .open: "Open"
-        }
-    }
-}
-
 extension AudioVariant {
     var title: String {
         switch self {

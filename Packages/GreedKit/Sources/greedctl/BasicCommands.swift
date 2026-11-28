@@ -74,7 +74,7 @@ enum BasicCommands {
             "bytes        up \(formatBytes(s.bytesUp))  down \(formatBytes(s.bytesDown))",
             "egress       \(s.egressPolicy.rawValue)",
             "cellular     \(s.cellular.status.rawValue)\(s.cellular.interfaceName.map { " on \($0)" } ?? "")  v4 \(s.cellular.supportsIPv4)  v6 \(s.cellular.supportsIPv6)\(s.cellular.unsatisfiedReason.map { "  reason \($0)" } ?? "")",
-            "hotspot      \(s.hotspotActive ? "ACTIVE" : "off")   LAN access \(s.lanAccess.rawValue)",
+            "hotspot      \(s.hotspotActive ? "ACTIVE" : "off")   hotspot access \(s.lanAccess == .on ? "on" : "off")",
             "suspensions  \(s.suspensionCount)\(s.lastSuspensionGapSeconds.map { "  last gap \(String(format: "%.1f", $0)) s" } ?? "")",
             "keepalive    hold \(s.keepalive.foregroundHold.phase.rawValue)  audio \(s.keepalive.silentAudio.phase.rawValue)  location \(s.keepalive.location.phase.rawValue)",
             "signing      \(s.signingExpiry ?? "no embedded profile")\(signingParts(s))   background modes \(s.backgroundModes.isEmpty ? "none" : s.backgroundModes.joined(separator: ","))",
@@ -153,7 +153,7 @@ enum BasicCommands {
                 current = try await client.putConfig(lab)
             }
             ctx.out.emit(current) {
-                "lab mode \(current.labMode ? "on" : "off")\negress \(current.lab.egressPolicy.rawValue)   ipv4 literals \(current.lab.ipv4LiteralStrategy.rawValue)   verify cellular on ready \(current.lab.verifyCellularOnReady)\nbind \(current.security.bindStrategy.rawValue)   LAN access \(current.security.lanAccess.rawValue)   target guard \(current.security.targetGuardEnabled ? "on" : "off")"
+                "lab mode \(current.labMode ? "on" : "off")\negress \(current.lab.egressPolicy.rawValue)   ipv4 literals \(current.lab.ipv4LiteralStrategy.rawValue)   verify cellular on ready \(current.lab.verifyCellularOnReady)\nbind \(current.security.bindStrategy.rawValue)   hotspot access \(current.security.lanAccess == .on ? "on" : "off")   target guard \(current.security.targetGuardEnabled ? "on" : "off")"
             }
         } catch let failure as CommandFailure {
             throw failure
@@ -175,7 +175,6 @@ enum BasicCommands {
         configuration.lan.enabled = ctx.args.flag("lan")
         configuration.lan.monitorBypass = ctx.args.flag("monitor-bypass") || configuration.lan.enabled
         configuration.lan.manualEntries = ctx.args.all("manual")
-        if let dir = ctx.args.value("store-dir") { configuration.lan.store = PairingStore(directory: URL(fileURLWithPath: dir, isDirectory: true)) }
         if let port = try ctx.args.port("port") { configuration.forwarderPort = port }
         if let forwarderPort = try ctx.args.port("forwarder-port") { configuration.forwarderPort = forwarderPort }
         let supervisor = LinkSupervisor(configuration: configuration)

@@ -176,26 +176,20 @@ public enum AdmissionRefusal: Sendable, Equatable {
     /// Globally routable or otherwise non-local source address.
     case nonLocalPeer
     case lanAccessOff
+    /// Arrived over the Wi-Fi network the phone has joined, not over its own hotspot.
+    case joinedWifi
     /// Loopback source address that did not arrive on a loopback interface.
     case spoofedLoopback
 }
 
 public enum AdmissionDecision: Sendable, Equatable {
     case admit
-    /// Send the LAN challenge and admit only a valid response within the auth deadline.
-    case admitAfterChallenge
     case refuse(AdmissionRefusal)
 }
 
 public enum PeerAdmission {
     public static func classify(_ peer: IPAddress) -> PeerClass {
-        let effective: IPAddress
-        if case .v6(let v6) = peer, let mapped = mappedIPv4(v6) {
-            effective = .v4(mapped)
-        } else {
-            effective = peer
-        }
-        switch effective {
+        switch unmapped(peer) {
         case .v4(let v4):
             switch AddressClass.classify(v4) {
             case .loopback: return .loopback
@@ -216,20 +210,28 @@ public enum PeerAdmission {
 
     /// Admission by source address class, on top of whatever the listener's bind strategy already excludes.
     /// `arrivedOnLoopbackInterface` is nil when the platform cannot tell; a loopback address is then trusted on its own.
-    public static func decide(peer: IPAddress, lanAccess: LanAccess, arrivedOnLoopbackInterface: Bool? = nil) -> AdmissionDecision {
+    /// `arrivedOnJoinedWifi` is true only on positive evidence that the peer came in over the Wi-Fi the phone has joined;
+    /// nil and false both admit, so a wrong guess can never cut off the hotspot.
+    public static func decide(
+        peer: IPAddress, lanAccess: LanAccess, arrivedOnLoopbackInterface: Bool? = nil, arrivedOnJoinedWifi: Bool? = nil
+    ) -> AdmissionDecision {
         switch classify(peer) {
         case .loopback:
             if arrivedOnLoopbackInterface == false { return .refuse(.spoofedLoopback) }
             return .admit
         case .lan:
-            switch lanAccess {
-            case .off: return .refuse(.lanAccessOff)
-            case .authenticated: return .admitAfterChallenge
-            case .open: return .admit
-            }
+            guard lanAccess == .on else { return .refuse(.lanAccessOff) }
+            if arrivedOnJoinedWifi == true { return .refuse(.joinedWifi) }
+            return .admit
         case .other:
             return .refuse(.nonLocalPeer)
         }
+    }
+
+    /// The IPv4 address inside a v4-mapped v6 one, else the address itself.
+    public static func unmapped(_ peer: IPAddress) -> IPAddress {
+        if case .v6(let v6) = peer, let mapped = mappedIPv4(v6) { return .v4(mapped) }
+        return peer
     }
 
     private static func mappedIPv4(_ a: IPv6Address) -> IPv4Address? {

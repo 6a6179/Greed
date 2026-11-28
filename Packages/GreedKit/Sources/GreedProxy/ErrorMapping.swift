@@ -59,6 +59,14 @@ extension IPAddress {
     }
 }
 
+extension NWEndpoint {
+    /// The interface a link-local IPv6 endpoint is scoped to, by name. Nil for anything else, and when the endpoint names none.
+    var ipv6ScopeInterfaceName: String? {
+        guard case .hostPort(.ipv6(let a), _) = self else { return nil }
+        return a.interface?.name
+    }
+}
+
 extension NWEndpoint.Host {
     init(_ address: IPAddress) {
         switch address {

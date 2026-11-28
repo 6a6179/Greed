@@ -4,26 +4,14 @@ import GreedProtocol
 
 struct SecurityView: View {
     @Environment(PhoneController.self) private var phone
-    @State private var confirmOpenLan = false
     @State private var confirmWildcard = false
     @State private var confirmGuardOff = false
-    @State private var confirmRotate = false
     @State private var confirmWipe = false
 
     var body: some View {
         // Each confirmation hangs on the row that asks for it, so the system anchors it there.
         Form {
-            Picker("LAN access", selection: lanBinding) {
-                ForEach(LanAccess.allCases, id: \.self) { Text($0.title).tag($0) }
-            }
-            .confirmationDialog("Open LAN access?", isPresented: $confirmOpenLan, titleVisibility: .visible) {
-                Button("Allow 1 hour", role: .destructive) { phone.updateSecurity { $0.lanAccess = .open } }
-            } message: {
-                Text("Anyone on your network can use your data. Off in 1 hour.")
-            }
-            if phone.isRunning, phone.security.lanAccess == .open, let left = phone.openLanSecondsRemaining {
-                LabeledContent("Off in", value: Fmt.clock(left)).monospacedDigit()
-            }
+            Toggle("Hotspot access", isOn: lanBinding)
             Picker("Listen on", selection: bindBinding) {
                 ForEach(BindStrategy.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -38,28 +26,20 @@ struct SecurityView: View {
                 } message: {
                     Text("Clients could reach this phone and your LAN.")
                 }
-            Button("Rotate token") { confirmRotate = true }
-                .confirmationDialog("Rotate token?", isPresented: $confirmRotate, titleVisibility: .visible) {
-                    Button("Rotate", role: .destructive) { phone.rotateToken() }
-                } message: {
-                    Text("Other devices must re-pair. USB is unaffected.")
-                }
             LabeledContent("Instance", value: String(phone.instanceID.prefix(8)))
             Button("Wipe data", role: .destructive) { confirmWipe = true }
                 .confirmationDialog("Wipe all Greed data?", isPresented: $confirmWipe, titleVisibility: .visible) {
                     Button("Wipe", role: .destructive) { phone.wipeData() }
                 } message: {
-                    Text("Deletes token, settings, logs. Cannot be undone.")
+                    Text("Deletes settings and logs. Cannot be undone.")
                 }
         }
         .navigationTitle("Security")
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var lanBinding: Binding<LanAccess> {
-        Binding(get: { phone.security.lanAccess }, set: { new in
-            if new == .open { confirmOpenLan = true } else { phone.updateSecurity { $0.lanAccess = new } }
-        })
+    private var lanBinding: Binding<Bool> {
+        Binding(get: { phone.security.lanAccess == .on }, set: { on in phone.updateSecurity { $0.lanAccess = on ? .on : .off } })
     }
 
     private var bindBinding: Binding<BindStrategy> {

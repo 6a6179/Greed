@@ -3,7 +3,7 @@ import GreedProtocol
 import GreedSupport
 
 /// The shareable log: one JSONL stream with a header line first and, when there is one, the last self-test last.
-/// The token is scrubbed by the log store; the public IP in the self-test is not, so the warning travels with it.
+/// The log store scrubs registered secrets; the public IP in the self-test is not, so the warning travels with it.
 public enum LogExport {
     public static let warning = "This export contains this phone's public IP address (in the self-test) and timing that can identify your carrier connection. Do not post it publicly."
 

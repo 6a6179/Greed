@@ -38,12 +38,12 @@ public struct PhoneSettingsStore {
         self.defaults = defaults
     }
 
-    /// Falls back to the platform defaults for anything missing or undecodable. A stored `open` LAN access is dropped.
+    /// Falls back to the platform defaults for anything missing or undecodable. Older spellings of the LAN switch are read as on.
     public func load(isSimulator: Bool) -> PhoneSettings {
         let fallback = PhoneSettings.defaults(isSimulator: isSimulator)
         let lab = defaults.data(forKey: Self.labKey).flatMap { try? JSONDecoder().decode(LabConfig.self, from: $0) }
         let security = defaults.data(forKey: Self.securityKey).flatMap { try? JSONDecoder().decode(SecurityConfig.self, from: $0) }
-        return PhoneSettings(lab: lab ?? fallback.lab, security: (security ?? fallback.security).sanitizedForLaunch())
+        return PhoneSettings(lab: lab ?? fallback.lab, security: security ?? fallback.security)
     }
 
     public func save(_ settings: PhoneSettings) {
@@ -55,9 +55,8 @@ public struct PhoneSettingsStore {
         if let data = try? JSONEncoder().encode(lab) { defaults.set(data, forKey: Self.labKey) }
     }
 
-    /// `open` is stored as `off`, so even a crash while it is on cannot bring it back.
     public func saveSecurity(_ security: SecurityConfig) {
-        if let data = try? JSONEncoder().encode(security.sanitizedForLaunch()) { defaults.set(data, forKey: Self.securityKey) }
+        if let data = try? JSONEncoder().encode(security) { defaults.set(data, forKey: Self.securityKey) }
     }
 
     public func wipe() {

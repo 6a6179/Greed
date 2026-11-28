@@ -47,15 +47,31 @@ extension LinkTests {
                 makeInterface("utun3", addresses: [("100.64.0.9", 10)], type: .other),
             ])
             let phone = [
-                PairAddress(interface: "en0", family: "ipv4", address: "192.168.1.50"),
-                PairAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1"),
-                PairAddress(interface: "en9", family: "ipv4", address: "10.77.0.4"),
-                PairAddress(interface: "en0", family: "ipv6", address: "fe80::abcd%en0"),
+                PhoneAddress(interface: "en0", family: "ipv4", address: "192.168.1.50"),
+                PhoneAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1"),
+                PhoneAddress(interface: "en9", family: "ipv4", address: "10.77.0.4"),
+                PhoneAddress(interface: "en0", family: "ipv6", address: "fe80::abcd%en0"),
             ]
             let found = await UsbLearnedCandidateSource(addresses: phone, table: table).candidates()
-            #expect(found.map(\.host) == ["192.168.1.50", "172.20.10.1", "fe80::abcd"])
-            #expect(found.map(\.interface) == ["en0", "en5", "en0"])
+            #expect(found.map(\.host) == ["172.20.10.1"], "the phone's own Wi-Fi (en0) and the unmatched en9 give nothing to dial")
+            #expect(found.map(\.interface) == ["en5"])
             #expect(found.allSatisfy { $0.origin == .usbLearned })
+        }
+
+        @Test func anAddressOnThePhonesJoinedWifiIsNotACandidateButABridgeAddressIs() async throws {
+            let table = StaticTable(list: [
+                makeInterface("en0", addresses: [("192.168.1.20", 24), ("fe80::1", 64)]),
+                makeInterface("en5", addresses: [("172.20.10.2", 28), ("fe80::2", 64)], type: .wired),
+            ])
+            let phone = [
+                PhoneAddress(interface: "en0", family: "ipv4", address: "192.168.1.50"),
+                PhoneAddress(interface: "en0", family: "ipv6", address: "fe80::abcd%en0"),
+                PhoneAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1"),
+                PhoneAddress(interface: "bridge100", family: "ipv6", address: "fe80::beef%bridge100"),
+            ]
+            let found = await UsbLearnedCandidateSource(addresses: phone, table: table).candidates()
+            #expect(found.map(\.host) == ["172.20.10.1", "fe80::beef", "fe80::beef"])
+            #expect(!found.contains { $0.host == "192.168.1.50" || $0.host == "fe80::abcd" })
         }
 
         @Test func aLinkLocalPhoneAddressIsTriedOnEveryMacInterfaceThatHasOne() async throws {
@@ -67,7 +83,7 @@ extension LinkTests {
                 makeInterface("llw0", addresses: [("fe80::4", 64)], type: .awdl),
                 makeInterface("utun1", addresses: [("fe80::5", 64)], type: .other),
             ])
-            let found = await UsbLearnedCandidateSource(addresses: [PairAddress(interface: "en0", family: "ipv6", address: "fe80::9%en0")], table: table).candidates()
+            let found = await UsbLearnedCandidateSource(addresses: [PhoneAddress(interface: "bridge100", family: "ipv6", address: "fe80::9%bridge100")], table: table).candidates()
             #expect(found.map(\.interface) == ["en0", "en1"])
         }
 

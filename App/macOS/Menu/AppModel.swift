@@ -149,6 +149,7 @@ final class AppModel {
     /// (direct, proxy or tunnel) picks the mode it starts in.
     func bootstrap() {
         installSignalHandlers()
+        LegacyPairing.removeLeftover()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -309,7 +310,6 @@ final class AppModel {
         var lan = LanOptions()
         lan.enabled = lanFallback
         lan.monitorBypass = true
-        if let directory = Self.pairingDirectory { lan.store = PairingStore(directory: directory) }
         let supervisor = LinkSupervisor(configuration: LinkConfiguration(preferredUDID: preferredUDID, lan: lan, networkChanges: { SystemNetworkChanges.stream() }))
         let current = Session(supervisor: supervisor)
         session = current
@@ -340,12 +340,6 @@ final class AppModel {
         dumpIfChanged()
     }
 
-    /// `GREED_PAIRING_DIR` keeps a scripted run from writing a stand-in phone's pairing into the real Application Support.
-    private static var pairingDirectory: URL? {
-        guard let path = ProcessInfo.processInfo.environment["GREED_PAIRING_DIR"], path.hasPrefix("/"), !path.contains("..") else { return nil }
-        return URL(fileURLWithPath: path, isDirectory: true)
-    }
-
     /// LAN settings are fixed when the supervisor is built, so a change restarts it. A privileged mode stays up through
     /// the restart only because the helper sees the same listener come back; to be safe it is taken down first.
     private func restartForwardingForNewSettings() {
@@ -359,7 +353,7 @@ final class AppModel {
             if let was = restart.announceRemoved {
                 self.post(Notice(
                     id: "settings-restart", severity: .info, title: "Greed restarted its link",
-                    body: "Changing LAN fallback restarts the link, so \(was.title) was switched off. Turn it on again.", actions: [.dismiss]
+                    body: "Changing Hotspot fallback restarts the link, so \(was.title) was switched off. Turn it on again.", actions: [.dismiss]
                 ))
             }
         }
@@ -747,17 +741,6 @@ final class AppModel {
         chromeError = nil
         Task {
             do { try await ChromeLauncher.launch(port: port) } catch { chromeError = "Could not start Chrome: \(error.localizedDescription)" }
-        }
-    }
-
-    /// Removes the stored LAN pairing, so the next USB connection pairs again.
-    func forgetPairing() {
-        let store = Self.pairingDirectory.map { PairingStore(directory: $0) } ?? PairingStore()
-        do {
-            try store.remove()
-            post(Notice(id: "pairing", severity: .info, title: "Pairing forgotten", body: "The next time the iPhone is attached over USB, Greed pairs again.", actions: [.dismiss]))
-        } catch {
-            post(Notice(id: "pairing", severity: .error, title: "Could not forget the pairing", body: "\(error)", actions: [.dismiss]))
         }
     }
 

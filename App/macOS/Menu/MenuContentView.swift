@@ -226,11 +226,8 @@ struct MenuContentView: View {
                 .help(model.killSwitch
                     ? "While System proxy or Full tunnel is on and the iPhone is unavailable, traffic stops instead of using your normal network."
                     : "If the iPhone is unavailable for \(Int(KillSwitchPolicy.graceSeconds)) seconds, Greed switches the mode off and your normal network is used.")
-            Toggle("LAN fallback", isOn: Binding(get: { model.lanFallback }, set: { model.lanFallback = $0 }))
-                .help("Uses the iPhone over Wi-Fi when the cable is out.")
-            if model.lanFallback, model.snapshot?.lan.paired == true {
-                Button("Forget pairing") { model.forgetPairing() }
-            }
+            Toggle(HotspotWords.fallbackTitle, isOn: Binding(get: { model.lanFallback }, set: { model.lanFallback = $0 }))
+                .help(HotspotWords.fallbackHelp)
             Divider()
             Button(model.helperMatchesBundle ? "Helper…" : "Update helper…") { openHelperWindow() }
             Button("Diagnostics") { openDiagnostics() }

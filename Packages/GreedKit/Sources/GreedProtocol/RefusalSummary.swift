@@ -40,11 +40,10 @@ public enum RefusalSummary {
     public static func reasonWording(_ key: String) -> String {
         switch key {
         case "nonLocalPeer": "from an address that is not local"
-        case "lanAccessOff": "LAN access is off"
+        case "lanAccessOff": "Hotspot access is off"
         case "spoofedLoopback": "fake loopback source"
         case "overCapacity": "too many at once"
-        case "lanAuthFailed": "wrong LAN token"
-        case "lanAuthTimeout": "LAN sign-in took too long"
+        case "joinedWifi": "on the same Wi-Fi, not the hotspot"
         case "handshakeTimeout": "went quiet before asking for anything"
         case "handshakeRejected": "not a valid proxy request"
         case "targetGuard": "blocked destination"

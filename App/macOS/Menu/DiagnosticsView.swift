@@ -98,15 +98,14 @@ struct DiagnosticsView: View {
 
     @ViewBuilder
     private func lanRows(_ s: LinkSnapshot) -> some View {
-        section("Link and LAN")
-        row("Carrying traffic", s.link.rawValue)
+        section("Link and hotspot")
+        row("Carrying traffic", HotspotWords.link(s.link))
         if s.usbSilent { row("USB cable", "attached but not answering\(s.usbSilentDetail.map { ": \($0)" } ?? "")") }
-        row("LAN fallback", s.lan.enabled ? "on" : "off")
-        row("Paired", s.lan.paired ? "yes (instance \(s.lan.pairedInstanceID.map { String($0.prefix(8)) } ?? "?"))" : "no")
-        row("Phone LAN access", s.lan.phoneLanAccess?.rawValue ?? "unknown")
-        row("LAN candidates", s.lan.candidates.isEmpty ? "none" : s.lan.candidates.joined(separator: ", "))
-        if let active = s.lan.activeCandidate { row("Active LAN address", active) }
-        if let error = s.lan.lastError { row("LAN note", error) }
+        row(HotspotWords.fallbackTitle, s.lan.enabled ? "on" : "off")
+        row("Hotspot access", HotspotWords.access(s.lan.phoneLanAccess))
+        row("Hotspot candidates", s.lan.candidates.isEmpty ? "none" : s.lan.candidates.joined(separator: ", "))
+        if let active = s.lan.activeCandidate { row("Hotspot address", active) }
+        if let error = s.lan.lastError { row("Hotspot note", error) }
         row("Hotspot interfaces", s.lan.hotspotInterfaces.isEmpty ? "none seen" : s.lan.hotspotInterfaces.joined(separator: ", "))
         row("Bypassed Greed", "\(Format.bytes(s.lan.bypassedBytes)) in the last \(s.lan.bypassWindowMinutes) min")
         if s.phoneAtConnectionLimit { row("Phone connection limit", "reached") }
@@ -162,7 +161,6 @@ struct DiagnosticsView: View {
         row("Cellular", "\(phone.cellular.status.rawValue)\(phone.cellular.interfaceName.map { " on \($0)" } ?? "")\(phone.cellular.unsatisfiedReason.map { " (\($0))" } ?? "")")
         row("Suspensions", "\(phone.suspensionCount)\(phone.lastSuspensionGapSeconds.map { ", last gap \(Format.duration($0))" } ?? "")")
         row("Hotspot", phone.hotspotActive ? "active" : "off")
-        row("LAN access", phone.lanAccess.rawValue)
         row("Lab mode", phone.labMode ? "on" : "off")
         row("Signing expiry", phone.signingExpiry ?? "unknown")
         if let date = phone.profileExpiry { row("  Profile expires", date) }

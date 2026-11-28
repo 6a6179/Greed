@@ -51,7 +51,7 @@ targets:
         UIBackgroundModes: [audio, location]
         NSLocationWhenInUseUsageDescription: Greed holds a low-accuracy location session only so iOS keeps the proxy running in the background. Location is never stored or sent.
         NSLocationAlwaysAndWhenInUseUsageDescription: Greed holds a low-accuracy location session only so iOS keeps the proxy running in the background. Location is never stored or sent.
-        NSLocalNetworkUsageDescription: Greed accepts proxy connections from your Mac over USB, Personal Hotspot or Wi-Fi.
+        NSLocalNetworkUsageDescription: Greed accepts proxy connections from your Mac over USB or this iPhone's hotspot.
         NSBonjourServices: [_greed._tcp]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
@@ -94,7 +94,7 @@ targets:
         GreedGitSHA: $(GREED_GIT_SHA)
         LSUIElement: true
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
-        NSLocalNetworkUsageDescription: Greed connects to the Greed app on your iPhone over USB, or over Wi-Fi or Personal Hotspot when LAN fallback is on.
+        NSLocalNetworkUsageDescription: Greed connects to the Greed app on your iPhone over USB, or over its hotspot when hotspot fallback is on.
     settings:
       base:
         PRODUCT_NAME: Greed

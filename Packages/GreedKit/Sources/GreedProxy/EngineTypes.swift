@@ -5,10 +5,9 @@ import GreedProtocol
 public enum RefusalReason: String, Sendable, CaseIterable, Codable {
     case nonLocalPeer
     case lanAccessOff
+    case joinedWifi
     case spoofedLoopback
     case overCapacity
-    case lanAuthFailed
-    case lanAuthTimeout
     case handshakeTimeout
     case handshakeRejected
     case targetGuard
@@ -33,8 +32,6 @@ public struct EngineSnapshot: Sendable, Equatable {
     public var suspensionCount: Int
     public var deviceSleepCount: Int
     public var lastSuspensionGapSeconds: Double?
-    /// Seconds until `LanAccess.open` lapses, nil unless it is currently on.
-    public var openLanSecondsRemaining: Double?
     public var learnedNAT64Prefixes: [String]
 
     public init(
@@ -42,7 +39,7 @@ public struct EngineSnapshot: Sendable, Equatable {
         dialFailures: [String: UInt64] = [:], egressInterfaces: [String: UInt64] = [:], bytesUp: UInt64 = 0,
         bytesDown: UInt64 = 0, upBytesPerSecond: Double = 0, downBytesPerSecond: Double = 0, cellular: CellularStatus,
         lab: LabConfig, security: SecurityConfig, uptimeSeconds: Double, suspensionCount: Int = 0,
-        deviceSleepCount: Int = 0, lastSuspensionGapSeconds: Double? = nil, openLanSecondsRemaining: Double? = nil,
+        deviceSleepCount: Int = 0, lastSuspensionGapSeconds: Double? = nil,
         learnedNAT64Prefixes: [String] = []
     ) {
         self.listener = listener
@@ -61,7 +58,6 @@ public struct EngineSnapshot: Sendable, Equatable {
         self.suspensionCount = suspensionCount
         self.deviceSleepCount = deviceSleepCount
         self.lastSuspensionGapSeconds = lastSuspensionGapSeconds
-        self.openLanSecondsRemaining = openLanSecondsRemaining
         self.learnedNAT64Prefixes = learnedNAT64Prefixes
     }
 }
@@ -72,8 +68,6 @@ public enum EngineEvent: Sendable, Equatable {
     /// The process was suspended or the device slept; the listener was rebuilt.
     case suspension(gapSeconds: Double, deviceSlept: Bool)
     case listenerRebuilt(reason: String)
-    /// `LanAccess.open` timed out and was dropped to `off`; the phone UI must reflect it.
-    case lanAccessLapsed
     /// A new `LabConfig` was applied over the control API.
     case labConfig(LabConfig)
     case warning(String)

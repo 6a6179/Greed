@@ -28,18 +28,17 @@ private func reachesDescribed(
 /// The fields of a snapshot that say why the LAN leg or the cable is in the state it is in.
 private func describeLink(_ s: LinkSnapshot) -> String {
     "link \(s.link), state \(s.state), detail \(s.detail ?? "-"), lan error \(s.lan.lastError ?? "-"), "
-        + "lan candidate \(s.lan.activeCandidate ?? "-"), paired \(s.lan.paired), usbmux reachable \(s.usbmuxReachable), "
+        + "lan candidate \(s.lan.activeCandidate ?? "-"), usbmux reachable \(s.usbmuxReachable), "
         + "usb silent \(s.usbSilent) (\(s.usbSilentDetail ?? "-")), at connection limit \(s.phoneAtConnectionLimit), fast reject \(s.forwarder.fastReject)"
 }
 
 private func lanOptions(
-    store: PairingStore, candidates: [LinkCandidate] = [], routers: [LinkCandidate] = [], counters: any InterfaceCounterSource = FakeCounters(),
+    candidates: [LinkCandidate] = [], routers: [LinkCandidate] = [], counters: any InterfaceCounterSource = FakeCounters(),
     enabled: Bool = true, monitorBypass: Bool = false
 ) -> LanOptions {
     var o = LanOptions()
     o.enabled = enabled
     o.monitorBypass = monitorBypass
-    o.store = store
     o.routers = StaticSource(list: routers)
     o.resolver = NoInterfaces()
     o.counters = counters
@@ -107,29 +106,24 @@ private func recordPublished(_ supervisor: LinkSupervisor) async -> Locked<[Link
 
 extension LinkTests {
     @Suite struct LinkSupervisorLanTests {
-        @Test func usbIsPreferredThePairingIsFetchedThenLanTakesOverWhenUsbGoesAndUsbReclaimsIt() async throws {
+        @Test func usbIsPreferredThenLanTakesOverWhenUsbGoesAndUsbReclaimsIt() async throws {
             let phone = try await LanPhone.start()
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
             defer { mux.stop() }
             let origin = try await LocalOrigin.start(.http)
             defer { origin.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
 
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
             let forwarderPort = try await supervisor.start()
             defer { Task { await supervisor.stop() } }
 
-            // USB first, and the token arrives over it.
+            // USB first, and the phone's own addresses are read over it.
             #expect(await reaches(supervisor) { $0.state == .ready && $0.link == .usb })
-            #expect(await waitUntil { (try? store.load())?.instanceID == phone.instanceID })
-            #expect(await reaches(supervisor) { $0.lan.paired && $0.lan.pairedInstanceID == phone.instanceID })
             // With USB there, no LAN connection was ever made.
             #expect(await phone.engine.snapshot().sessions.refused == 0)
 
-            // Unplug: the paired phone is found on the LAN.
+            // Unplug: the phone is found on the LAN.
             mux.detach(deviceID: 1)
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
             let onLan = await supervisor.current()
@@ -156,11 +150,7 @@ extension LinkTests {
             mux.faults.acceptThenSilent = true
             let origin = try await LocalOrigin.start(.http)
             defer { origin.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()]), usbRecheckInterval: 0.3))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()]), usbRecheckInterval: 0.3))
             let port = try await supervisor.start()
             defer { Task { await supervisor.stop() } }
 
@@ -186,11 +176,7 @@ extension LinkTests {
             mux.faults.acceptThenSilent = true
             let origin = try await LocalOrigin.start(.http)
             defer { origin.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
             let port = try await supervisor.start()
             defer { Task { await supervisor.stop() } }
 
@@ -207,11 +193,7 @@ extension LinkTests {
             mux.faults.acceptThenSilent = true
             let origin = try await LocalOrigin.start(.http)
             defer { origin.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
             let port = try await supervisor.start()
             defer { Task { await supervisor.stop() } }
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
@@ -238,13 +220,9 @@ extension LinkTests {
             mux.faults.acceptThenSilent = true
             let origin = try await LocalOrigin.start(.http)
             defer { origin.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             // The first wait (2 s) and a silent cable (6 s) take longer than the old fixed 5 s hold before the LAN is even tried.
             let supervisor = LinkSupervisor(
-                configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()]), silenceDeadline: 6, probeDeadline: 8)
+                configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()]), silenceDeadline: 6, probeDeadline: 8)
             )
             let seen = await recordPublished(supervisor)
             let port = try await supervisor.start()
@@ -262,11 +240,7 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            var options = lanOptions(store: store, candidates: [phone.candidate()])
+            var options = lanOptions(candidates: [phone.candidate()])
             let entered = Locked(false)
             let release = DispatchSemaphore(value: 0)
             let candidate = phone.candidate()
@@ -291,11 +265,7 @@ extension LinkTests {
             let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
             defer { mux.stop() }
             mux.faults.acceptThenSilent = true
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
             let seen = await recordPublished(supervisor)
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
@@ -312,7 +282,7 @@ extension LinkTests {
             if let miss, let handOver {
                 #expect(miss < handOver)
                 #expect(after[miss].state == .ready && !after[miss].forwarder.fastReject)
-                #expect(after[miss].lan.paired && after[miss].usbSilent)
+                #expect(after[miss].usbSilent)
             }
             #expect(!after.prefix { $0.link != .usb }.contains { $0.state != .ready }, "the LAN's state holds until its hysteresis ends")
         }
@@ -322,12 +292,8 @@ extension LinkTests {
             let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
             defer { mux.stop() }
             mux.faults.acceptThenSilent = true
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             await phone.stop()
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
 
@@ -338,59 +304,64 @@ extension LinkTests {
             #expect(snap.link == .usb)
         }
 
-        @Test func aSilentCableWithTheLanOffOrUnpairedKeepsTheUsbOnlyBehaviour() async throws {
-            for (enabled, pairs) in [(false, true), (true, false)] {
-                let phone = try await LanPhone.start()
-                let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
-                mux.faults.acceptThenSilent = true
-                let dir = try temporaryDirectory("sup")
-                let store = PairingStore(directory: dir)
-                if pairs { try store.save(phone.pairing) }
-                let supervisor = LinkSupervisor(
-                    configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()], enabled: enabled))
-                )
-                try await supervisor.start()
-                #expect(await reaches(supervisor) { $0.state == .phoneSuspended })
-                let snap = await supervisor.current()
-                #expect(snap.link == .usb && !snap.usbSilent && snap.forwarder.fastReject)
-                #expect(await phone.engine.snapshot().sessions.total == 0, "the LAN is not tried without LAN access and a pairing")
-                await supervisor.stop()
-                mux.stop()
-                await phone.stop()
-                try? FileManager.default.removeItem(at: dir)
-            }
+        @Test func aSilentCableWithTheLanOffKeepsTheUsbOnlyBehaviour() async throws {
+            let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
+            defer { mux.stop() }
+            mux.faults.acceptThenSilent = true
+            let supervisor = LinkSupervisor(
+                configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()], enabled: false))
+            )
+            try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+            #expect(await reaches(supervisor) { $0.state == .phoneSuspended })
+            let snap = await supervisor.current()
+            #expect(snap.link == .usb && !snap.usbSilent && snap.forwarder.fastReject)
+            #expect(await phone.engine.snapshot().sessions.total == 0, "the LAN is not tried without the fallback on")
         }
 
-        @Test func anUnpairedMacDoesNotUseTheLanAndSaysWhy() async throws {
+        @Test func theLanCycleRunsWithNoRecordOfAnyKind() async throws {
             let phone = try await LanPhone.start()
+            defer { Task { await phone.stop() } }
+            // No device, so nothing was ever read over USB: the candidate alone is enough.
+            let mux = try phone.fakeMux(devices: [])
+            defer { mux.stop() }
+            let origin = try await LocalOrigin.start(.http)
+            defer { origin.stop() }
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
+            let port = try await supervisor.start()
+            defer { Task { await supervisor.stop() } }
+
+            #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready })
+            let snap = await supervisor.current()
+            #expect(snap.lan.lastError == nil)
+            #expect(snap.phone?.instanceID == phone.instanceID)
+            let viaLan = try await curlThroughSocks(proxyPort: port, url: "http://127.0.0.1:\(origin.port)/hello")
+            #expect(viaLan.exitCode == 0)
+        }
+
+        @Test func aPhoneWithHotspotAccessOffIsRejectedAndTheSnapshotSaysWhatThatMeans() async throws {
+            let phone = try await LanPhone.start(lanAccess: .off)
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: PairingStore(directory: dir), candidates: [phone.candidate()])))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
 
-            #expect(await reaches(supervisor) { $0.state == .noDevice && $0.usbmuxReachable })
-            try await Task.sleep(for: .milliseconds(800))
+            #expect(await reaches(supervisor) { $0.lan.lastError?.contains("rejected") == true })
             let snap = await supervisor.current()
-            #expect(snap.link == .none && !snap.lan.paired)
-            #expect(snap.lan.lastError?.contains("not paired") == true)
-            #expect(snap.forwarder.fastReject)
-            #expect(await phone.engine.snapshot().sessions.total == 0, "no LAN connection may be tried without a pairing")
+            #expect(snap.lan.lastError?.contains("Hotspot access is off on the iPhone") == true)
+            #expect(snap.link == .none)
         }
 
-        @Test func withLanOffTheLanIsNeverTouchedEvenWhenPaired() async throws {
+        @Test func withLanOffTheLanIsNeverTouched() async throws {
             let phone = try await LanPhone.start()
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()], enabled: false)))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()], enabled: false)))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
 
@@ -400,15 +371,11 @@ extension LinkTests {
             #expect(await phone.engine.snapshot().sessions.total == 0)
         }
 
-        @Test func aPairedPhoneWithNoUsbIsUsedOnTheLanAndASilentLanIsReportedAsLost() async throws {
+        @Test func aPhoneWithNoUsbIsUsedOnTheLanAndASilentLanIsReportedAsLost() async throws {
             let phone = try await LanPhone.start()
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
+            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(candidates: [phone.candidate()])))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
 
@@ -431,13 +398,9 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            let front = try await LanFront(upstreamPort: phone.port)
             defer { front.stop() }
-            let lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            let lan = lanOptions(candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
             let seen = await recordPublished(supervisor)
             try await supervisor.start()
@@ -463,17 +426,14 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            let front = try await LanFront(upstreamPort: phone.port)
             defer { front.stop() }
-            // A router candidate is dialled at the port the pairing names, so that is the front's.
-            let paired = phone.pairing
-            try store.save(PairRecord(instanceID: paired.instanceID, token: paired.token, port: front.port, addresses: []))
+            // A router candidate is dialled at the port the options name, so that is the front's.
             let here = Locked(true)
             let listed = LinkCandidate(host: "::1", interface: nil, origin: .defaultRouter, port: front.port)
-            let (lan, _) = counting(lanOptions(store: store, candidates: [listed])) { _ in here.withLock { $0 } ? [listed] : [] }
+            var base = lanOptions(candidates: [listed])
+            base.port = front.port
+            let (lan, _) = counting(base) { _ in here.withLock { $0 } ? [listed] : [] }
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
             let seen = await recordPublished(supervisor)
             try await supervisor.start()
@@ -503,13 +463,9 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            let front = try await LanFront(upstreamPort: phone.port)
             defer { front.stop() }
-            let lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            let lan = lanOptions(candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
             // A second between missed checks: the test has to put the front back before the third miss, and with the
             // usual 50 and 100 ms a test thread that stalls for a quarter of a second loses that race.
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan, unhealthyBackoff: [1, 1]))
@@ -536,18 +492,14 @@ extension LinkTests {
             )
         }
 
-        @Test func anOldPhoneAtItsConnectionCapIsServingNotMissedAndTheSnapshotSaysSo() async throws {
+        @Test func aPhoneAtItsConnectionCapIsServingNotMissedAndTheSnapshotSaysSo() async throws {
             let phone = try await LanPhone.start()
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            let front = try await LanFront(upstreamPort: phone.port)
             defer { front.stop() }
-            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            var lan = lanOptions(candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
             lan.connectTimeout = 1
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
             let seen = await recordPublished(supervisor)
@@ -556,7 +508,7 @@ extension LinkTests {
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit })
 
             let before = seen.withLock { $0.count }
-            front.set(.oldPhoneAtCapacity)
+            front.set(.phoneAtCapacity)
             #expect(await reaches(supervisor) { $0.phoneAtConnectionLimit })
             // Well past the three misses a silent phone would be allowed.
             let first = await supervisor.current().lastProbeAt
@@ -578,18 +530,14 @@ extension LinkTests {
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit })
         }
 
-        @Test func aFullOldPhoneRevivesALinkThatWasAlreadyLost() async throws {
+        @Test func aFullPhoneRevivesALinkThatWasAlreadyLost() async throws {
             let phone = try await LanPhone.start()
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            let front = try await LanFront(upstreamPort: phone.port)
             defer { front.stop() }
-            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            var lan = lanOptions(candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
             lan.connectTimeout = 1
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
             defer { Task { await supervisor.stop() } }
@@ -598,54 +546,28 @@ extension LinkTests {
             // Three misses give the link up, which clears the route and the kept status.
             front.set(.drop)
             #expect(await reaches(supervisor) { $0.link == .none && $0.state != .ready && $0.forwarder.fastReject })
-            front.set(.oldPhoneAtCapacity)
+            front.set(.phoneAtCapacity)
             #expect(await reaches(supervisor) { $0.link == .lan && $0.phoneAtConnectionLimit && !$0.forwarder.fastReject })
             front.set(.forward)
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit && $0.phone != nil })
         }
 
-        @Test func aFullOldPhoneIsFoundOnAFreshStart() async throws {
+        @Test func aFullPhoneIsFoundOnAFreshStart() async throws {
             let phone = try await LanPhone.start()
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
-            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            let front = try await LanFront(upstreamPort: phone.port)
             defer { front.stop() }
-            var lan = lanOptions(store: store, candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
+            var lan = lanOptions(candidates: [LinkCandidate(host: "::1", interface: nil, origin: .manual, port: front.port)])
             lan.connectTimeout = 1
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lan))
             defer { Task { await supervisor.stop() } }
-            front.set(.oldPhoneAtCapacity)
+            front.set(.phoneAtCapacity)
             try await supervisor.start()
             #expect(await reaches(supervisor) { $0.link == .lan && $0.phoneAtConnectionLimit && !$0.forwarder.fastReject })
             front.set(.forward)
             #expect(await reaches(supervisor) { $0.link == .lan && $0.state == .ready && !$0.phoneAtConnectionLimit && $0.phone != nil })
-        }
-
-        @Test func aRotatedTokenIsPickedUpOverUsbAndTheStaleOneNeverWorksOnTheLan() async throws {
-            let phone = try await LanPhone.start()
-            defer { Task { await phone.stop() } }
-            let mux = try phone.fakeMux(devices: [])
-            defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            var stale = phone.pairing
-            stale.token = AuthToken.generate().base64URL
-            try store.save(stale)
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: lanOptions(store: store, candidates: [phone.candidate()])))
-            try await supervisor.start()
-            defer { Task { await supervisor.stop() } }
-
-            try await Task.sleep(for: .milliseconds(800))
-            #expect(await supervisor.current().link == .none, "a stale token gets no LAN link")
-            mux.attach(.init(deviceID: 1, udid: fakeUDID))
-            #expect(await reaches(supervisor) { $0.link == .usb && $0.state == .ready })
-            #expect(await waitUntil { (try? store.load())?.token == phone.token.base64URL }, "the USB link re-reads the token")
         }
 
         // MARK: Hotspot warnings and the bypass counter through the supervisor
@@ -673,10 +595,8 @@ extension LinkTests {
             let counters = FakeCounters()
             counters.set("en5", 0)
             counters.growBy("en5", perRead: 2 << 20)
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
             let options = lanOptions(
-                store: PairingStore(directory: dir), routers: [LinkCandidate(host: "172.20.10.1", interface: "en5", origin: .defaultRouter)],
+                routers: [LinkCandidate(host: "172.20.10.1", interface: "en5", origin: .defaultRouter)],
                 counters: counters, enabled: false, monitorBypass: true
             )
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options))
@@ -689,7 +609,6 @@ extension LinkTests {
             #expect(snap.lan.hotspotInterfaces == ["en5"])
             #expect(snap.warnings.contains { $0.kind == .hotspotBypass })
             #expect(snap.warnings.first { $0.kind == .hotspotBypass }?.message.contains("MB bypassed Greed in the last 10 min") == true)
-            #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("pairing.json").path), "bypass monitoring alone never stores a token")
         }
 
         // MARK: A first LAN miss is retried quickly, a few times
@@ -707,18 +626,14 @@ extension LinkTests {
             #expect(none.next() == nil)
         }
 
-        @Test func aFirstLanMissWithAPairingIsRetriedAtTheBackoffNotAfterTheIdleInterval() async throws {
+        @Test func aFirstLanMissIsRetriedAtTheBackoffNotAfterTheIdleInterval() async throws {
             let phone = try await LanPhone.start()
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             // The first cycle finds nothing, as when the Wi-Fi is still coming up; the second finds the phone.
             let candidate = phone.candidate()
-            let (options, starts) = counting(lanOptions(store: store), candidates: { $0 >= 2 ? [candidate] : [] })
+            let (options, starts) = counting(lanOptions(), candidates: { $0 >= 2 ? [candidate] : [] })
             // The idle interval is an hour, so only a quick retry can get the second cycle to run.
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: [0.05, 0.05], idleInterval: 3600))
             try await supervisor.start()
@@ -733,12 +648,8 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             let backoff = [0.02, 0.02, 0.02]
-            let (options, starts) = counting(lanOptions(store: store))
+            let (options, starts) = counting(lanOptions())
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
@@ -758,12 +669,8 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             let idle = 0.5
-            let (options, starts) = counting(lanOptions(store: store))
+            let (options, starts) = counting(lanOptions())
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: [0.02, 0.02, 0.02], idleInterval: idle))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
@@ -787,13 +694,9 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             let backoff = [0.02, 0.02, 0.02]
             let tries = 1 + backoff.count
-            let (options, starts) = counting(lanOptions(store: store))
+            let (options, starts) = counting(lanOptions())
             let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
@@ -807,31 +710,6 @@ extension LinkTests {
             #expect(starts.withLock { $0.count } == before + tries, "one signal, one more round")
         }
 
-        @Test func aMacThatIsNotPairedGetsNoQuickRetries() async throws {
-            let phone = try await LanPhone.start()
-            defer { Task { await phone.stop() } }
-            let mux = try phone.fakeMux(devices: [])
-            defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            let candidate = phone.candidate()
-            let (options, starts) = counting(lanOptions(store: store), candidates: { _ in [candidate] })
-            let supervisor = LinkSupervisor(configuration: configuration(mux, lan: options, unhealthyBackoff: [0.02, 0.02, 0.02], idleInterval: 3600))
-            try await supervisor.start()
-            defer { Task { await supervisor.stop() } }
-
-            #expect(await reaches(supervisor, timeout: 15) { $0.lan.lastError?.contains("not paired") == true })
-            // The pairing arrives while the loop sits in its idle wait. Quick retries would find it within a fraction of a second.
-            try store.save(phone.pairing)
-            try await Task.sleep(for: .milliseconds(1500))
-            #expect(starts.withLock { $0.count } == 0)
-            #expect(await supervisor.current().link == .none)
-            // The idle wait is cut short by a signal, and then the phone is found.
-            await supervisor.probeNow()
-            #expect(await reaches(supervisor, timeout: 15) { $0.link == .lan && $0.state == .ready })
-        }
-
         // MARK: The Mac's network changing
 
         @Test func aNetworkChangeWakesAnIdleLoopForOneRoundOfTries() async throws {
@@ -839,14 +717,10 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             let backoff = [0.02, 0.02, 0.02]
             let tries = 1 + backoff.count
             let (changes, cont) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-            let (options, starts) = counting(lanOptions(store: store))
+            let (options, starts) = counting(lanOptions())
             let supervisor = LinkSupervisor(configuration: configuration(
                 mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600, networkChanges: { changes }
             ))
@@ -870,14 +744,10 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             let backoff = [0.02, 0.02, 0.02]
             let tries = 1 + backoff.count
             let (changes, cont) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
-            let (options, starts) = counting(lanOptions(store: store))
+            let (options, starts) = counting(lanOptions())
             // A long settle, so a test thread that stalls does not split the burst.
             let supervisor = LinkSupervisor(configuration: configuration(
                 mux, lan: options, unhealthyBackoff: backoff, idleInterval: 3600, networkChanges: { changes }, networkSettle: 1.5
@@ -902,16 +772,13 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            let front = try await LanFront(upstreamPort: phone.port, token: phone.token, instanceID: phone.instanceID)
+            let front = try await LanFront(upstreamPort: phone.port)
             defer { front.stop() }
-            let paired = phone.pairing
-            try store.save(PairRecord(instanceID: paired.instanceID, token: paired.token, port: front.port, addresses: []))
             let here = Locked(true)
             let listed = LinkCandidate(host: "::1", interface: nil, origin: .defaultRouter, port: front.port)
-            let (lan, starts) = counting(lanOptions(store: store, candidates: [listed])) { _ in here.withLock { $0 } ? [listed] : [] }
+            var base = lanOptions(candidates: [listed])
+            base.port = front.port
+            let (lan, starts) = counting(base) { _ in here.withLock { $0 } ? [listed] : [] }
             let supervisor = LinkSupervisor(configuration: configuration(
                 mux, lan: lan, unhealthyBackoff: backoff, networkChanges: networkChanges, offNetworkInterval: offNetworkInterval
             ))
@@ -976,13 +843,9 @@ extension LinkTests {
             let mux = try phone.fakeMux(devices: [.init(deviceID: 1, udid: fakeUDID)])
             defer { mux.stop() }
             mux.faults.acceptThenSilent = true
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
-            try store.save(phone.pairing)
             let (changes, cont) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
             let supervisor = LinkSupervisor(configuration: configuration(
-                mux, lan: lanOptions(store: store, candidates: [phone.candidate()]), usbRecheckInterval: 3600, networkChanges: { changes }
+                mux, lan: lanOptions(candidates: [phone.candidate()]), usbRecheckInterval: 3600, networkChanges: { changes }
             ))
             try await supervisor.start()
             defer { Task { await supervisor.stop() } }
@@ -1034,9 +897,6 @@ extension LinkTests {
             defer { Task { await phone.stop() } }
             let mux = try phone.fakeMux(devices: [])
             defer { mux.stop() }
-            let dir = try temporaryDirectory("sup")
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let store = PairingStore(directory: dir)
             let made = Locked(0)
             let ended = Locked(0)
             let source: @Sendable () -> AsyncStream<Void> = {
@@ -1046,7 +906,7 @@ extension LinkTests {
                 return stream
             }
             let supervisor = LinkSupervisor(configuration: configuration(
-                mux, lan: lanOptions(store: store, enabled: false), networkChanges: source
+                mux, lan: lanOptions(enabled: false), networkChanges: source
             ))
             try await supervisor.start()
             #expect(await waitUntil(timeout: 30) { made.withLock { $0 } == 1 })

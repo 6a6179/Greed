@@ -89,8 +89,9 @@ public final class LinkForwarder: @unchecked Sendable {
     /// The longest a client is held for a link decision that does not come; it is then reset, because with no decision the
     /// route is not known to work and a dial could hang on a silent link. The supervisor sets it to outlast its first pass.
     var holdLimit: Double = 5
-    /// The most dials to the phone in flight at once. The phone refuses a peer over its own allowance for connections still
-    /// answering the challenge (64 on older builds), and a refused client fails, so a burst is paced under that instead.
+    /// The most dials to the phone in flight at once. The phone holds every peer, this one included, to the same caps:
+    /// 128 connections still in their handshake (`Wire.Limits.handshakingCap`) and 512 live (`sessionCap`). Past either it
+    /// refuses, and a refused client fails, so a burst is paced well under the handshake cap instead.
     var dialLimit = 32
     /// The longest a client waits for a dial slot; it is then reset, as for a hold.
     var dialWaitLimit: Double = 10

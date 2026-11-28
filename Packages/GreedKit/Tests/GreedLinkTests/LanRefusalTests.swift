@@ -7,20 +7,20 @@ import Testing
 
 @testable import GreedLink
 
-/// A phone that sends the challenge and then ends the connection in a chosen way, on a plain loopback socket so the way
-/// it ends is exact. It never checks the answer: the point is what the Mac makes of each ending.
-final class ChallengeEndingPhone: Sendable {
+/// A phone that ends the connection in a chosen way, on a plain loopback socket so the way it ends is exact. The point is
+/// what the Mac makes of each ending.
+final class HangUpPhone: Sendable {
     enum Ending: Sendable {
-        /// Reads the answer and the request, then closes in order.
+        /// Closes in order as soon as the connection is accepted, as a phone with Hotspot access off does.
+        case closeAtOnce
+        /// Reads the request, then closes in order.
         case closeAfterRequest
-        /// Reads the answer and the request, then resets.
+        /// Reads the request, then resets.
         case resetAfterRequest
-        /// Reads the answer and resets at once, before the request is read.
-        case resetAfterAnswer
-        /// Reads the answer and then says nothing.
-        case silentAfterAnswer
-        /// Sends only the start of the greeting and resets.
-        case resetInsideGreeting
+        /// Resets at once, before the request is read.
+        case resetAtOnce
+        /// Reads the request and then says nothing.
+        case silent
         /// Sends the start of a response and resets.
         case resetInsideResponse
         /// Answers the request with a server error.
@@ -73,10 +73,6 @@ final class ChallengeEndingPhone: Sendable {
         LinkCandidate(host: "127.0.0.1", interface: nil, origin: .manual, port: port)
     }
 
-    var pairing: PairRecord {
-        PairRecord(instanceID: "refusal-test-instance", token: AuthToken.generate().base64URL, port: port, addresses: [])
-    }
-
     private func acceptLoop(_ ending: Ending) {
         defer {
             close(listener)
@@ -99,18 +95,13 @@ final class ChallengeEndingPhone: Sendable {
     }
 
     private func serve(_ fd: Int32, _ ending: Ending) {
-        let greeting = Wire.Auth.magic + [UInt8](repeating: 7, count: Wire.Auth.nonceLength)
-        if case .resetInsideGreeting = ending {
-            write(fd, Array(greeting.prefix(Wire.Auth.magic.count)))
-            reset(fd)
-            return
-        }
-        write(fd, greeting)
-        guard readExactly(fd, Wire.Auth.responseLength) else { return }
         switch ending {
-        case .resetAfterAnswer:
+        case .closeAtOnce:
+            release(fd)
+            finished.withLock { $0 = true }
+        case .resetAtOnce:
             reset(fd)
-        case .silentAfterAnswer:
+        case .silent:
             finished.withLock { $0 = true }
             // The request is read and ignored; the connection stays open until the phone is stopped.
             var byte: UInt8 = 0
@@ -133,8 +124,6 @@ final class ChallengeEndingPhone: Sendable {
             Thread.sleep(forTimeInterval: 0.05)
             release(fd)
             finished.withLock { $0 = true }
-        case .resetInsideGreeting:
-            break
         }
     }
 
@@ -160,17 +149,6 @@ final class ChallengeEndingPhone: Sendable {
         _ = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, bytes.count) }
     }
 
-    private func readExactly(_ fd: Int32, _ count: Int) -> Bool {
-        var buffer = [UInt8](repeating: 0, count: count)
-        var got = 0
-        while got < count {
-            let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress! + got, count - got) }
-            if n <= 0 { return false }
-            got += n
-        }
-        return true
-    }
-
     /// Reads up to the blank line that ends the request head, so nothing is left unread when the phone closes.
     private func readRequest(_ fd: Int32) {
         var seen: [UInt8] = []
@@ -183,13 +161,13 @@ final class ChallengeEndingPhone: Sendable {
 }
 
 extension LinkTests {
-    /// What the Mac makes of the phone ending a connection after the challenge was answered. A phone refuses a wrong
-    /// answer by dropping the connection, and the system reports a drop in several ways depending on timing.
+    /// What the Mac makes of the phone ending a connection. A phone refuses a peer by dropping the connection, and the
+    /// system reports a drop in several ways depending on timing.
     @Suite struct LanRefusalTests {
-        private func probe(_ ending: ChallengeEndingPhone.Ending, requestDeadline: Double = 4) async throws -> LanProbeOutcome {
-            let phone = try ChallengeEndingPhone(ending)
+        private func probe(_ ending: HangUpPhone.Ending, requestDeadline: Double = 4) async throws -> LanProbeOutcome {
+            let phone = try HangUpPhone(ending)
             defer { phone.stop() }
-            return await LanProber(pairing: phone.pairing, requestDeadline: requestDeadline).probe(phone.candidate()).outcome
+            return await LanProber(requestDeadline: requestDeadline).probe(phone.candidate()).outcome
         }
 
         private func expectRejected(_ outcome: LanProbeOutcome) {
@@ -206,7 +184,18 @@ extension LinkTests {
             }
         }
 
-        @Test func aPhoneThatClosesInOrderAfterTheAnswerHasRefused() async throws {
+        @Test func aPhoneThatClosesAtOnceHasRefusedAndTheTextSaysWhatThatMeans() async throws {
+            let outcome = try await probe(.closeAtOnce)
+            guard case .rejected(let why) = outcome else {
+                Issue.record("expected rejected, got \(outcome.summary)")
+                return
+            }
+            #expect(why.contains("Hotspot access is off on the iPhone"))
+            #expect(why.contains("not its hotspot"))
+            #expect(outcome.summary.hasPrefix("rejected: "))
+        }
+
+        @Test func aPhoneThatClosesInOrderAfterTheRequestHasRefused() async throws {
             expectRejected(try await probe(.closeAfterRequest))
         }
 
@@ -214,25 +203,21 @@ extension LinkTests {
             expectRejected(try await probe(.resetAfterRequest))
         }
 
-        @Test func aPhoneThatResetsRightAfterTheAnswerHasRefused() async throws {
-            expectRejected(try await probe(.resetAfterAnswer))
+        @Test func aPhoneThatResetsAtOnceHasRefused() async throws {
+            expectRejected(try await probe(.resetAtOnce))
         }
 
         /// The reset is already known to the Mac when it writes the request, so the write is what fails. Which error the
         /// system reports for that write is its own choice (not connected or broken pipe), so the test only needs the
         /// reset to have arrived first.
-        /// Asks for the status on a stream whose phone answered the challenge and then reset it, with the request held
-        /// back until the reset has arrived, and returns what the client threw.
+        /// Asks for the status on a stream whose phone reset it at once, with the request held back until the reset has
+        /// arrived, and returns what the client threw.
         private func statusErrorAfterAResetIsKnown(readsHangUpAsClosed: Bool) async throws -> PhoneClientError? {
-            let phone = try ChallengeEndingPhone(.resetAfterAnswer)
+            let phone = try HangUpPhone(.resetAtOnce)
             defer { phone.stop() }
-            let pairing = phone.pairing
             let candidate = phone.candidate()
             var client = PhoneClient(dialer: PhoneDialer(label: "reset first") { queue in
-                let connection = try await TCPLink.connect(
-                    to: candidate, token: pairing.authToken!, instanceID: pairing.instanceID, resolver: NoInterfaces(), queue: queue,
-                    connectTimeout: 3, authDeadline: 3
-                )
+                let connection = try await TCPLink.connect(to: candidate, resolver: NoInterfaces(), queue: queue, connectTimeout: 3)
                 for _ in 0..<200 where !phone.done { try await Task.sleep(for: .milliseconds(10)) }
                 try await Task.sleep(for: .milliseconds(300))
                 return connection
@@ -251,8 +236,8 @@ extension LinkTests {
             #expect(error == .closedWithoutResponse, "\(String(describing: error))")
         }
 
-        @Test func theSameResetOnAStreamThatWasNotAuthenticatedStaysAFailure() async throws {
-            // The cable's stream is not authenticated first, so there a hang-up is trouble with the transport.
+        @Test func theSameResetOnTheCableStaysAFailure() async throws {
+            // On the cable nothing refuses a peer, so there a hang-up is trouble with the transport.
             let error = try await statusErrorAfterAResetIsKnown(readsHangUpAsClosed: false)
             guard case .dial(.socketUnavailable) = error else {
                 Issue.record("expected an unreachable socket, got \(String(describing: error))")
@@ -260,23 +245,15 @@ extension LinkTests {
             }
         }
 
-        @Test func aPhoneThatStaysSilentAfterTheAnswerHasNotRefused() async throws {
-            expectFailed(try await probe(.silentAfterAnswer, requestDeadline: 0.4))
-        }
-
-        @Test func aResetInsideTheGreetingIsNotARefusal() async throws {
-            let outcome = try await probe(.resetInsideGreeting)
-            switch outcome {
-            case .unreachable, .noChallenge: break
-            default: Issue.record("a reset before the answer is not a refusal: \(outcome.summary)")
-            }
+        @Test func aPhoneThatStaysSilentHasNotRefused() async throws {
+            expectFailed(try await probe(.silent, requestDeadline: 0.4))
         }
 
         @Test func aResetInsideAResponseIsNotARefusal() async throws {
             expectFailed(try await probe(.resetInsideResponse))
         }
 
-        @Test func aServerErrorAfterTheAnswerIsNotARefusal() async throws {
+        @Test func aServerErrorIsNotARefusal() async throws {
             expectFailed(try await probe(.serverError))
         }
 
@@ -308,11 +285,10 @@ extension LinkTests {
         }
 
         @Test func nothingListeningIsNotARefusal() async throws {
-            let phone = try ChallengeEndingPhone(.closeAfterRequest)
+            let phone = try HangUpPhone(.closeAfterRequest)
             let candidate = phone.candidate()
-            let pairing = phone.pairing
             phone.stop()
-            let outcome = await LanProber(pairing: pairing).probe(candidate).outcome
+            let outcome = await LanProber().probe(candidate).outcome
             guard case .unreachable = outcome else {
                 Issue.record("expected unreachable, got \(outcome.summary)")
                 return

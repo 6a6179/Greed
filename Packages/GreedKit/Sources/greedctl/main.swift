@@ -10,12 +10,12 @@ Every command takes --json. Device serial numbers are shortened unless --full-ud
 
   devices [--all]                       list attached USB devices (read-only)
   status                                the phone's control-API status
-  get <route> [--query q]               raw GET of a control route (ping status survey config log export pair time)
+  get <route> [--query q]               raw GET of a control route (ping status survey config log export time)
   config [--egress P] [--ipv4-literal S] show, or change (Lab mode on), the phone's lab config
   selftest [--speed --phone-bytes N --phone-seconds S]   POST /selftest; --speed also downloads on the phone over cellular
   mark <label>                          POST /mark
-  forward [--port N] [--duration S] [--lan] [--monitor-bypass] [--manual ADDR]... [--store-dir DIR]
-                                        run the forwarder on 127.0.0.1 (default \(47080)) with health probing; --lan adds the paired-LAN fallback
+  forward [--port N] [--duration S] [--lan] [--monitor-bypass] [--manual ADDR]...
+                                        run the forwarder on 127.0.0.1 (default \(47080)) with health probing; --lan adds the hotspot fallback
                                         when USB is absent or attached but not answering, --monitor-bypass counts bytes on the hotspot-facing interface that skip Greed
   probe link|speed|nat64|pin|load       device-test measurements, exit 0 only on a pass
       speed --url http://H/file [--seconds 60 --warmup 15 --phone-mbps X --min-mbps 3 --user-agent S]
@@ -31,8 +31,8 @@ Every command takes --json. Device serial numbers are shortened unless --full-ud
   proxy on [--bypass a,b] [--socks-port N] [--no-phone] [--duration S]   hold the System proxy until Ctrl-C
   proxy off                             ask the helper to put the proxy settings back (idempotent)
   verify-clean [--save F | --check F | --cycle tunnel|proxy [--settle S]]   read-only before/after diff of proxy, DNS, routes, Greed keys
-  lan probe [--pair] [--manual ADDR[%iface]]... [--store-dir DIR] [--allow-loopback]   discover phone candidates and probe each with the HMAC handshake
-  fake-phone [--port N] [--lab on|off] [--guard] [--hotspot] [--cellular satisfied|unsatisfied] [--lan-auth] [--duration S]
+  lan probe [--manual ADDR[%iface]]... [--allow-loopback]   discover phone candidates and ask each for its status
+  fake-phone [--port N] [--lab on|off] [--guard] [--hotspot] [--cellular satisfied|unsatisfied] [--lan] [--duration S]
   fake-usbmuxd --socket PATH --map 41080:N [--udid U] [--no-device] [--silent] [--connect-delay S]
                [--drop-after BYTES] [--connect-result N] [--control-stdin]
   fake-origin                           a loopback HTTP origin (/hello /bytes/<n> /sink) for local runs

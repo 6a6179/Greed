@@ -94,11 +94,18 @@ extension LinkTests {
                 LinkCandidate(host: "fe80::1", interface: "en5", origin: .defaultRouter),
             ]
             let phone = [
-                PairAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1"),
-                PairAddress(interface: "en0", family: "ipv6", address: "fe80::77%en0"),
+                PhoneAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1"),
+                PhoneAddress(interface: "en0", family: "ipv6", address: "fe80::77%en0"),
             ]
             #expect(LeakWatch.hotspotInterfaces(routers: routers, phoneAddresses: phone) == ["en5"])
             #expect(LeakWatch.hotspotInterfaces(routers: routers, phoneAddresses: []).isEmpty)
+        }
+
+        @Test func theBypassCheckStillSeesTheAddressesOnThePhonesJoinedWifi() {
+            // The dial candidates leave en0 addresses out; the bypass check must not.
+            let routers = [LinkCandidate(host: "192.168.1.1", interface: "en0", origin: .defaultRouter)]
+            let phone = [PhoneAddress(interface: "en0", family: "ipv4", address: "192.168.1.1")]
+            #expect(LeakWatch.hotspotInterfaces(routers: routers, phoneAddresses: phone) == ["en0"])
         }
 
         // MARK: Warnings
@@ -130,7 +137,8 @@ extension LinkTests {
 
         @Test func lanNotArmedOnlyWhenTheMacWantsLanAndTheUsbPhoneRefusesIt() {
             #expect(LinkWarnings.compute(phone: status(hotspot: false, lan: .off), link: .usb, lanEnabled: true, bypassedBytes: 0, bypassWindowMinutes: 10).map(\.kind) == [.lanNotArmed])
-            #expect(LinkWarnings.compute(phone: status(hotspot: false, lan: .authenticated), link: .usb, lanEnabled: true, bypassedBytes: 0, bypassWindowMinutes: 10).isEmpty)
+            #expect(LinkWarnings.compute(phone: status(hotspot: false, lan: .off), link: .usb, lanEnabled: true, bypassedBytes: 0, bypassWindowMinutes: 10).map(\.message) == ["Hotspot access is off on the iPhone."])
+            #expect(LinkWarnings.compute(phone: status(hotspot: false, lan: .on), link: .usb, lanEnabled: true, bypassedBytes: 0, bypassWindowMinutes: 10).isEmpty)
             #expect(LinkWarnings.compute(phone: status(hotspot: false, lan: .off), link: .usb, lanEnabled: false, bypassedBytes: 0, bypassWindowMinutes: 10).isEmpty)
         }
     }

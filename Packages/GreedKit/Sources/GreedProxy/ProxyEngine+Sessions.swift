@@ -8,22 +8,18 @@ import Synchronization
 /// Per-connection state. It is not `Sendable`: it is created, read and mutated only on the engine's queue.
 final class Session {
     enum Phase {
-        case starting, lanAuth, handshake, preparing, dialing, relaying, control, draining
+        case starting, handshake, preparing, dialing, relaying, control, draining
     }
 
     let id: Int
     let client: NWConnection
     let peer: GreedProtocol.IPAddress
     let peerClass: PeerClass
-    let needsChallenge: Bool
     /// Set for a connection accepted over a cap: it learns its protocol, gets a matching refusal, and closes.
     let refusing: RefusalReason?
-    /// Set once a LAN peer has answered the challenge. Only with a token, so it is the paired Mac.
-    var lanAuthenticated = false
     var phase = Phase.starting
     var deadline: UInt64?
     var machine = HandshakeMachine()
-    var lanAuth: LANAuthServer?
     var request: ProxyRequest?
     var dial: (any DialHandle)?
     var relay: Relay?
@@ -33,18 +29,15 @@ final class Session {
     /// The prefix discovery delivered for this session, even if the resolver did not remember it.
     var deliveredPrefix: NAT64Prefix?
 
-    init(id: Int, client: NWConnection, peer: GreedProtocol.IPAddress, peerClass: PeerClass, needsChallenge: Bool, refusing: RefusalReason?) {
+    init(id: Int, client: NWConnection, peer: GreedProtocol.IPAddress, peerClass: PeerClass, refusing: RefusalReason?) {
         self.id = id
         self.client = client
         self.peer = peer
         self.peerClass = peerClass
-        self.needsChallenge = needsChallenge
         self.refusing = refusing
     }
 
     var isRefusing: Bool { refusing != nil }
-    /// A LAN peer that has not proved it holds the token: still in the challenge, or admitted without one (open LAN).
-    var isUnauthenticatedLAN: Bool { peerClass != .loopback && !lanAuthenticated }
 }
 
 extension ProxyEngine {
@@ -63,37 +56,24 @@ extension ProxyEngine {
             return
         }
 
-        let lanAccess = config.security.lanAccess
-        let decision = PeerAdmission.decide(peer: peer, lanAccess: lanAccess)
+        // The subnet check needs no path, so it can refuse before the connection starts; the path check runs once it is ready.
         let peerClass = PeerAdmission.classify(peer)
-        var needsChallenge = false
-        switch decision {
-        case .refuse(let why):
+        let decision = PeerAdmission.decide(
+            peer: peer, lanAccess: config.security.lanAccess,
+            arrivedOnJoinedWifi: peerClass == .lan ? joinedWifiEvidence(peer: peer, connection: connection, ready: false) : nil
+        )
+        if case .refuse(let why) = decision {
             count(Self.reason(for: why))
             connection.cancel()
             return
-        case .admitAfterChallenge:
-            guard config.token != nil else {
-                count(.lanAccessOff)
-                connection.cancel()
-                return
-            }
-            needsChallenge = true
-        case .admit:
-            break
         }
 
         var refusing: RefusalReason?
         let live = sessions.values.filter { !$0.isRefusing }
-        let handshaking = live.filter { $0.phase == .starting || $0.phase == .lanAuth || $0.phase == .handshake }.count
-        // One cap for everything that holds descriptors, which the file-descriptor clamp bounds. Within it, a LAN peer
-        // that has not authenticated (a stranger on an open LAN, or any peer still in the challenge) has its own small
-        // allowance; once it answers the challenge it is the paired Mac and leaves that allowance.
-        if live.count >= limits.sessionCap {
-            refusing = .overCapacity
-        } else if peerClass != .loopback, live.filter(\.isUnauthenticatedLAN).count >= limits.nonLoopbackSessionCap {
-            refusing = .overCapacity
-        }
+        let handshaking = live.filter { $0.phase == .starting || $0.phase == .handshake }.count
+        // One cap for everything that holds descriptors, which the file-descriptor clamp bounds. An admitted LAN peer
+        // gets the same limits as the cable: the Mac is the only one it is meant for.
+        if live.count >= limits.sessionCap { refusing = .overCapacity }
         if refusing == nil, handshaking >= limits.handshakingCap { refusing = .overCapacity }
 
         if refusing != nil {
@@ -108,9 +88,9 @@ extension ProxyEngine {
         }
 
         nextSessionID += 1
-        let session = Session(id: nextSessionID, client: connection, peer: peer, peerClass: peerClass, needsChallenge: needsChallenge, refusing: refusing)
+        let session = Session(id: nextSessionID, client: connection, peer: peer, peerClass: peerClass, refusing: refusing)
         // A connection that never says anything is cut at the handshake deadline.
-        session.deadline = Self.now() + Self.nanos(refusing == nil ? limits.handshakeDeadline : limits.lanAuthDeadline)
+        session.deadline = Self.now() + Self.nanos(refusing == nil ? limits.handshakeDeadline : limits.refusingDeadline)
         sessions[session.id] = session
 
         let id = session.id
@@ -129,6 +109,7 @@ extension ProxyEngine {
         switch refusal {
         case .nonLocalPeer: .nonLocalPeer
         case .lanAccessOff: .lanAccessOff
+        case .joinedWifi: .joinedWifi
         case .spoofedLoopback: .spoofedLoopback
         }
     }
@@ -154,31 +135,48 @@ extension ProxyEngine {
         return path.availableInterfaces.isEmpty ? nil : false
     }
 
+    /// Evidence that a peer came in over the Wi-Fi the phone has joined, from the same rule at accept and at ready; the
+    /// path exists only once the connection is ready. Only an iPhone has that interface; on a Mac `en0` is the Mac's own
+    /// network, so the live rule is off there and tests set `testing.joinedWifi` or `testing.joinedWifiInputs` instead.
+    func joinedWifiEvidence(peer: GreedProtocol.IPAddress, connection: NWConnection, ready: Bool) -> Bool? {
+        var scope = connection.endpoint.ipv6ScopeInterfaceName
+        var names = ready ? connection.currentPath.map { $0.availableInterfaces.map(\.name) }.flatMap { $0.isEmpty ? nil : $0 } : nil
+        if let hook = testing.joinedWifi { return hook(peer, scope, names) }
+        var inventory: @Sendable () -> [NetworkInterface] = { InterfaceInventory.snapshot() }
+        if let inputs = testing.joinedWifiInputs {
+            let given = inputs(ready)
+            scope = given.scope
+            names = given.path
+            inventory = { given.interfaces }
+        } else {
+            #if !os(iOS)
+            return nil
+            #endif
+        }
+        return JoinedWifi.evidence(peer: peer, scopeInterface: scope, pathInterfaces: names, interfaces: inventory())
+    }
+
     private func clientReady(_ s: Session) {
         guard let config else { return }
-        if s.peerClass == .loopback, testing.peerAddress == nil,
-           case .refuse(let why) = PeerAdmission.decide(peer: s.peer, lanAccess: config.security.lanAccess, arrivedOnLoopbackInterface: arrivedOnLoopback(s.client)) {
-            log?.warning("admission", "loopback peer on a non-loopback interface")
+        let decision = PeerAdmission.decide(
+            peer: s.peer, lanAccess: config.security.lanAccess,
+            arrivedOnLoopbackInterface: s.peerClass == .loopback && testing.peerAddress == nil ? arrivedOnLoopback(s.client) : nil,
+            arrivedOnJoinedWifi: s.peerClass == .lan ? joinedWifiEvidence(peer: s.peer, connection: s.client, ready: true) : nil
+        )
+        if case .refuse(let why) = decision {
+            if s.peerClass == .loopback { log?.warning("admission", "loopback peer on a non-loopback interface") }
             count(Self.reason(for: why))
             closeSession(s.id, force: true)
             return
         }
-        if s.needsChallenge, let token = config.token {
-            let auth = LANAuthServer(token: token, instanceID: config.instanceID)
-            s.lanAuth = auth
-            s.phase = .lanAuth
-            s.deadline = Self.now() + Self.nanos(limits.lanAuthDeadline)
-            s.client.send(content: Data(auth.challengeBytes), completion: .contentProcessed { _ in })
-        } else {
-            s.phase = .handshake
-        }
+        s.phase = .handshake
         readClient(s.id)
     }
 
     // MARK: Reading the handshake
 
     private func readClient(_ id: Int) {
-        guard let s = sessions[id], s.phase == .lanAuth || s.phase == .handshake else { return }
+        guard let s = sessions[id], s.phase == .handshake else { return }
         // Reading stops once the request is complete and resumes only when the relay starts, so memory before the
         // connect is bounded by the handshake cap plus one read.
         s.client.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
@@ -187,14 +185,14 @@ extension ProxyEngine {
     }
 
     private func clientData(_ id: Int, _ data: Data?, isComplete: Bool, error: NWError?) {
-        guard let s = sessions[id], s.phase == .lanAuth || s.phase == .handshake else { return }
+        guard let s = sessions[id], s.phase == .handshake else { return }
         if error != nil {
             closeSession(id, force: true)
             return
         }
         var wantMore = true
         if let data, !data.isEmpty { wantMore = feed(s, data) }
-        if isComplete, sessions[id]?.phase == .lanAuth || sessions[id]?.phase == .handshake {
+        if isComplete, sessions[id]?.phase == .handshake {
             closeSession(id, force: false)
         } else if wantMore {
             readClient(id)
@@ -203,26 +201,7 @@ extension ProxyEngine {
 
     /// Returns whether more client bytes are wanted.
     private func feed(_ s: Session, _ bytes: Data) -> Bool {
-        if s.phase == .lanAuth, var auth = s.lanAuth {
-            let outcome = auth.receive(bytes)
-            s.lanAuth = auth
-            switch outcome {
-            case .needMore:
-                return true
-            case .failed:
-                // An over-capacity connection was counted once on arrival.
-                if !s.isRefusing { count(.lanAuthFailed) }
-                closeSession(s.id, force: true)
-                return false
-            case .authenticated(let residual):
-                s.lanAuth = nil
-                s.lanAuthenticated = true
-                s.phase = .handshake
-                s.deadline = Self.now() + Self.nanos(limits.handshakeDeadline)
-                return residual.isEmpty ? true : feedHandshake(s, residual)
-            }
-        }
-        return feedHandshake(s, bytes)
+        feedHandshake(s, bytes)
     }
 
     private func feedHandshake(_ s: Session, _ bytes: some Collection<UInt8>) -> Bool {
@@ -297,8 +276,8 @@ extension ProxyEngine {
 
     func expire(_ s: Session) {
         switch s.phase {
-        case .starting, .handshake, .lanAuth:
-            if !s.isRefusing { count(s.phase == .lanAuth ? .lanAuthTimeout : .handshakeTimeout) }
+        case .starting, .handshake:
+            if !s.isRefusing { count(.handshakeTimeout) }
             closeSession(s.id, force: true)
         case .preparing, .dialing:
             s.dial?.cancel()
@@ -493,7 +472,7 @@ extension ProxyEngine {
         s.deadline = Self.now() + Self.nanos(limits.controlDeadline)
         pingSequence += 1
         let context = ControlContext(
-            snapshot: snapshot(), instanceID: config.instanceID, token: config.token,
+            snapshot: snapshot(), instanceID: config.instanceID,
             pingSequence: pingSequence, uptimeNanos: Self.now() &- startedAt
         )
         let id = s.id

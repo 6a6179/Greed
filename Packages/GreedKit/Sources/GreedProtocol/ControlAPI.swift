@@ -1,17 +1,23 @@
 public enum ControlRoute: String, Sendable, Hashable, CaseIterable {
-    case ping, status, survey, selftest, config, mark, log, export, pair, time
+    case ping, status, survey, selftest, config, mark, log, export, time
 
     /// Methods the route answers. `config` takes both GET and PUT.
     public var allowedMethods: [String] {
         switch self {
-        case .ping, .status, .survey, .log, .export, .pair, .time: ["GET"]
+        case .ping, .status, .survey, .log, .export, .time: ["GET"]
         case .selftest, .mark: ["POST"]
         case .config: ["GET", "PUT"]
         }
     }
 
-    /// Only a peer on loopback may call these.
-    public var loopbackOnly: Bool { self == .pair }
+    /// Only a peer on loopback (the cable) may call these. A device on the hotspot gets the routes the Mac's link
+    /// needs over it and nothing else.
+    public var loopbackOnly: Bool {
+        switch self {
+        case .ping, .status, .time: false
+        default: true
+        }
+    }
 
     public var path: String { Wire.controlPathPrefix + rawValue }
 }

@@ -96,23 +96,24 @@ func makeHarness(
     exempt: Set<UInt16> = [],
     dialer: any Dialer = NetworkDialer(),
     peer: (@Sendable (GreedProtocol.IPAddress?) -> GreedProtocol.IPAddress?)? = nil,
-    token: AuthToken? = nil,
     instanceID: String = "test-instance",
     cellular: any CellularPathSource = SilentCellularSource(),
     nat64: any NAT64PrefixSource = FixedNAT64Source(answers: []),
     synthesizer: any AddressSynthesizer = FailingSynthesizer(),
     labMode: Bool = false,
     heartbeatClock: any HeartbeatClock = SystemHeartbeatClock(),
+    joinedWifi: (@Sendable (GreedProtocol.IPAddress, String?, [String]?) -> Bool?)? = nil,
+    joinedWifiInputs: (@Sendable (Bool) -> (scope: String?, path: [String]?, interfaces: [NetworkInterface]))? = nil,
     beforeStart: (@Sendable () -> Void)? = nil
 ) async throws -> Harness {
     FileDescriptorLimit.raise(toward: 20_000)
     let provider = StandaloneControlProvider(labMode: labMode)
     let engine = ProxyEngine(
         dialer: dialer, cellular: cellular, nat64Source: nat64, synthesizer: synthesizer, provider: provider, log: nil,
-        heartbeatClock: heartbeatClock, testing: EngineTesting(peerAddress: peer, guardExemptPorts: exempt)
+        heartbeatClock: heartbeatClock, testing: EngineTesting(peerAddress: peer, guardExemptPorts: exempt, joinedWifi: joinedWifi, joinedWifiInputs: joinedWifiInputs)
     )
     beforeStart?()
-    try await engine.start(ProxyConfiguration(port: 0, lab: lab, security: security, instanceID: instanceID, token: token, limits: limits))
+    try await engine.start(ProxyConfiguration(port: 0, lab: lab, security: security, instanceID: instanceID, limits: limits))
     var port: UInt16?
     for _ in 0..<500 {
         let snap = await engine.snapshot()

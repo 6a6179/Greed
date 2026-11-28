@@ -194,7 +194,7 @@ extension ProxyTests {
             let origin = try await LocalOrigin.start(.echo)
             defer { origin.stop() }
             var sec = SecurityConfig.simulatorDefault
-            sec.lanAccess = .open
+            sec.lanAccess = .on
             let lan = PeerSwitch()
             lan.value = true
             let h = try await makeHarness(security: sec, exempt: [origin.port], peer: { lan.apply($0) })

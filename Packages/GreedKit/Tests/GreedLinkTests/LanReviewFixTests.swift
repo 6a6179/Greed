@@ -40,7 +40,7 @@ extension LinkTests {
             let counters = FakeCounters()
             counters.set("en5", 0)
             let lan = state(counters: counters)
-            lan.noteFetched(PairRecord(instanceID: "p", token: "t", port: 41080, addresses: [PairAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1")]))
+            lan.noteSurvey([PhoneAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1")], instanceID: "p")
             let router = LinkCandidate(host: "172.20.10.1", interface: "en5", origin: .defaultRouter)
             activate(lan, router)
             lan.sampleLeak(routers: [router], link: .lan, ownPayload: 0)

@@ -108,7 +108,7 @@ public final class FakePhone: Sendable {
         var limits = ProxyLimits()
         limits.tickInterval = 0.25
         let engine = ProxyEngine(cellular: cellular, provider: provider)
-        try await engine.start(ProxyConfiguration(port: options.port, lab: lab, security: security, instanceID: instanceID, token: AuthToken.generate(), limits: limits))
+        try await engine.start(ProxyConfiguration(port: options.port, lab: lab, security: security, instanceID: instanceID, limits: limits))
         for _ in 0..<500 {
             let snap = await engine.snapshot()
             if snap.listener.state == .ready, let port = snap.listener.port {

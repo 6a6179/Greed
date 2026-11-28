@@ -44,7 +44,6 @@ public final class PhoneController {
     public private(set) var lab: LabConfig
     public private(set) var security: SecurityConfig
     public private(set) var labMode: Bool
-    public private(set) var openLanSecondsRemaining: Double?
     public private(set) var egressInterfaces: [String: UInt64] = [:]
     public private(set) var lastSelftest: SelftestReport?
     public private(set) var isRunningSelftest = false
@@ -63,10 +62,9 @@ public final class PhoneController {
     @ObservationIgnored private let engine: ProxyEngine
     @ObservationIgnored private let provider: PhoneControlProvider
     @ObservationIgnored private let collector: DiagnosticsCollector
-    @ObservationIgnored private let pairingStore: PairingStore
+    @ObservationIgnored private let instanceStore: InstanceStore
     @ObservationIgnored private let settingsStore: PhoneSettingsStore
     @ObservationIgnored private let deadMan: DeadManNotifier
-    @ObservationIgnored private var pairing: Pairing
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var eventsTask: Task<Void, Never>?
     @ObservationIgnored private var engineQueue: Task<Void, Never>?
@@ -103,19 +101,15 @@ public final class PhoneController {
         self.security = settings.security
         self.labMode = environment.launch.labMode
 
-        let pairingStore = PairingStore(directory: environment.pairingDirectory)
-        self.pairingStore = pairingStore
-        let pairing: Pairing
+        let instanceStore = InstanceStore(directory: environment.instanceDirectory)
+        self.instanceStore = instanceStore
         do {
-            pairing = try pairingStore.load()
+            self.instanceID = try instanceStore.load()
         } catch {
             // Without a writable Application Support the phone still serves, but the identity dies with the process.
-            pairing = Pairing(instanceID: UUID().uuidString.lowercased(), token: .generate())
-            log.error("pairing", "could not persist pairing", fields: ["error": error.localizedDescription])
+            self.instanceID = UUID().uuidString.lowercased()
+            log.error("instance", "could not persist the instance ID", fields: ["error": error.localizedDescription])
         }
-        self.pairing = pairing
-        self.instanceID = pairing.instanceID
-        log.redaction = RedactionPolicy(hostnames: log.redaction.hostnames, secrets: [pairing.token.base64URL])
 
         let fields = PhoneStatusFields(
             appVersion: environment.appVersion, gitSHA: environment.gitSHA, isSimulator: environment.isSimulator,
@@ -191,13 +185,6 @@ public final class PhoneController {
         isStarting = true
         startError = nil
         engineWarnings = []
-        // Open is a one-hour, explicitly confirmed grant. It does not carry over into a later run of the proxy.
-        if security.lanAccess == .open {
-            security.lanAccess = .off
-            if !launch.smoke { settingsStore.saveSecurity(security) }
-            engineWarnings.append("Open LAN access was switched off. Turn it on again while Greed is running if you still want it.")
-            log.info("security", "open LAN access dropped at start")
-        }
         keepalive.start(lab.keepalive, isForeground: appState != .background)
         journal.servingChanged(true)
         let configuration = makeConfiguration()
@@ -230,12 +217,6 @@ public final class PhoneController {
         // Both are sampled only while serving; keeping the last values would show a hotspot or cellular state that is stale.
         hotspotActive = false
         cellular = .unknown
-        openLanSecondsRemaining = nil
-        if security.lanAccess == .open {
-            security.lanAccess = .off
-            if !launch.smoke { settingsStore.saveSecurity(security) }
-            log.info("security", "open LAN access switched off at stop")
-        }
         pushStatus()
         refreshWarnings()
     }
@@ -269,7 +250,7 @@ public final class PhoneController {
 
     private func makeConfiguration() -> ProxyConfiguration {
         ProxyConfiguration(
-            port: environment.port, lab: lab, security: security, instanceID: pairing.instanceID, token: pairing.token,
+            port: environment.port, lab: lab, security: security, instanceID: instanceID,
             limits: environment.limits
         )
     }
@@ -313,22 +294,10 @@ public final class PhoneController {
         log.info("lab", on ? "lab mode on" : "lab mode off")
     }
 
-    public func rotateToken() {
-        do {
-            pairing = try pairingStore.rotateToken()
-        } catch {
-            pairing = Pairing(instanceID: pairing.instanceID, token: .generate())
-            log.error("pairing", "rotated token could not be saved", fields: ["error": error.localizedDescription])
-        }
-        log.redaction = RedactionPolicy(hostnames: log.redaction.hostnames, secrets: [pairing.token.base64URL])
-        log.info("pairing", "token rotated")
-        pushConfiguration()
-    }
-
-    /// Deletes the pairing, stored settings, the lifecycle marker and the logs, and returns to defaults.
+    /// Deletes the instance ID, stored settings, the lifecycle marker and the logs, and returns to defaults.
     public func wipeData() {
         stop()
-        try? pairingStore.wipe()
+        try? instanceStore.wipe()
         settingsStore.wipe()
         ExitMarkerStore(defaults: environment.defaults).clear()
         log.removeAll()
@@ -337,9 +306,7 @@ public final class PhoneController {
         security = defaults.security
         lastSelftest = nil
         provider.setLastSelftest(nil)
-        if let fresh = try? pairingStore.load() { pairing = fresh } else { pairing = Pairing(instanceID: UUID().uuidString.lowercased(), token: .generate()) }
-        instanceID = pairing.instanceID
-        log.redaction = RedactionPolicy(hostnames: log.redaction.hostnames, secrets: [pairing.token.base64URL])
+        instanceID = (try? instanceStore.load()) ?? UUID().uuidString.lowercased()
         log.info("app", "data wiped")
         pushStatus()
         refreshWarnings()
@@ -457,7 +424,6 @@ public final class PhoneController {
         suspensionCount = s.suspensionCount
         deviceSleepCount = s.deviceSleepCount
         lastSuspensionGapSeconds = s.lastSuspensionGapSeconds
-        openLanSecondsRemaining = s.openLanSecondsRemaining
         egressInterfaces = s.egressInterfaces
     }
 
@@ -487,10 +453,6 @@ public final class PhoneController {
             journal.record("listener-rebuilt", reason)
         case .labConfig(let new):
             adoptLabFromAPI(new)
-        case .lanAccessLapsed:
-            security.lanAccess = .off
-            engineWarnings.append("Open LAN access expired after an hour and was switched off.")
-            log.info("security", "open LAN access lapsed")
         case .warning(let text):
             engineWarnings.append(text)
             if engineWarnings.count > 5 { engineWarnings.removeFirst(engineWarnings.count - 5) }

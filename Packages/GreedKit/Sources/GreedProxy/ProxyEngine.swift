@@ -12,13 +12,24 @@ package struct EngineTesting: Sendable {
     /// Targets on these ports skip the target guard, which lets tests reach a loopback origin while the guard stays on
     /// for every other port.
     package var guardExemptPorts: Set<UInt16> = []
+    /// Stands in for the whole joined-Wi-Fi decision (which is live only on an iPhone). Gets the peer, the interface its
+    /// link-local scope names and the interface names the connection's path lists, nil before the path is known.
+    package var joinedWifi: (@Sendable (GreedProtocol.IPAddress, String?, [String]?) -> Bool?)?
+    /// Runs the real joined-Wi-Fi rule on any platform, on these stand-ins for what the connection and the phone would say:
+    /// whether the connection is ready yet (the path exists only then), and what comes back is the scope interface, the
+    /// path's interface names (nil when not ready) and the interface inventory. Ignored when `joinedWifi` is set.
+    package var joinedWifiInputs: (@Sendable (Bool) -> (scope: String?, path: [String]?, interfaces: [NetworkInterface]))?
 
     package init(
         peerAddress: (@Sendable (GreedProtocol.IPAddress?) -> GreedProtocol.IPAddress?)? = nil,
-        guardExemptPorts: Set<UInt16> = []
+        guardExemptPorts: Set<UInt16> = [],
+        joinedWifi: (@Sendable (GreedProtocol.IPAddress, String?, [String]?) -> Bool?)? = nil,
+        joinedWifiInputs: (@Sendable (Bool) -> (scope: String?, path: [String]?, interfaces: [NetworkInterface]))? = nil
     ) {
         self.peerAddress = peerAddress
         self.guardExemptPorts = guardExemptPorts
+        self.joinedWifi = joinedWifi
+        self.joinedWifiInputs = joinedWifiInputs
     }
 }
 
@@ -75,7 +86,6 @@ public actor ProxyEngine {
     var cellular = CellularPathSnapshot.unknown
     var heartbeat: HeartbeatMonitor
     var tickTimer: (any DispatchSourceTimer)?
-    var openLanDeadline: UInt64?
 
     public init(
         dialer: any Dialer = NetworkDialer(),
@@ -132,7 +142,6 @@ public actor ProxyEngine {
         boundPort = nil
         restartDelay = 0.5
         heartbeat.rebaseline()
-        openLanDeadline = configuration.security.lanAccess == .open ? Self.continuousNow() + Self.nanos(limits.openLanLifetime) : nil
         listenerStatus = ListenerStatus(state: .idle, bindStrategy: configuration.security.bindStrategy, restarts: 0)
 
         cellularSource.start(queue: queue) { [weak self] snapshot in
@@ -174,17 +183,12 @@ public actor ProxyEngine {
             || (new.port != 0 && new.port != (boundPort ?? old.port))
         let lanBefore = old.security.lanAccess
         let lanAfter = new.security.lanAccess
-        if lanAfter == .open {
-            if lanBefore != .open { openLanDeadline = Self.continuousNow() + Self.nanos(limits.openLanLifetime) }
-        } else {
-            openLanDeadline = nil
-        }
-        // A session authenticated once is never re-checked, so every change that withdraws access has to cut LAN
-        // sessions here: a rotated credential, a narrower access level, or a bind that no longer admits the LAN.
-        let credentialsChanged = new.token != old.token || new.instanceID != old.instanceID
-        let lanNarrowed = lanAfter != lanBefore && lanAfter != .open
+        // A session admitted once is never re-checked, so every change that withdraws access has to cut LAN sessions
+        // here: a different phone identity, the switch going off, or a bind that no longer admits the LAN.
+        let instanceChanged = new.instanceID != old.instanceID
+        let lanNarrowed = lanAfter == .off && lanBefore == .on
         let bindNarrowed = new.security.bindStrategy == .loopbackOnly && old.security.bindStrategy != .loopbackOnly
-        if credentialsChanged || lanNarrowed || bindNarrowed {
+        if instanceChanged || lanNarrowed || bindNarrowed {
             for (id, s) in sessions where s.peerClass != .loopback { closeSession(id, force: true) }
         }
         if new.lab.egressPolicy != old.lab.egressPolicy || new.lab.ipv4LiteralStrategy != old.lab.ipv4LiteralStrategy {
@@ -207,7 +211,6 @@ public actor ProxyEngine {
         }
         let now = Self.now()
         let seconds = Double(now) / 1e9
-        let continuousNow = Self.continuousNow()
         let refusedTotal = refused.values.reduce(0, +)
         let refusedByReason = Dictionary(uniqueKeysWithValues: refused.map { ($0.key.rawValue, $0.value) })
         let cfg = config
@@ -231,7 +234,6 @@ public actor ProxyEngine {
             suspensionCount: heartbeat.suspensionCount,
             deviceSleepCount: heartbeat.deviceSleepCount,
             lastSuspensionGapSeconds: heartbeat.lastSuspensionGapSeconds,
-            openLanSecondsRemaining: openLanDeadline.map { max(0, Double(Int64(bitPattern: $0 &- continuousNow)) / 1e9) },
             learnedNAT64Prefixes: nat64.learnedPrefixes.map { "\($0.prefix)/\($0.length)" }
         )
     }
@@ -329,16 +331,6 @@ public actor ProxyEngine {
         case .deviceSlept(let asleep, _):
             emit(.suspension(gapSeconds: asleep.totalSeconds, deviceSlept: true))
             rebuildListener(reason: "device slept")
-        }
-
-        if let deadline = openLanDeadline, Self.continuousNow() >= deadline {
-            openLanDeadline = nil
-            if var cfg = config, cfg.security.lanAccess == .open {
-                cfg.security.lanAccess = .off
-                config = cfg
-                for (id, s) in sessions where s.peerClass == .lan { closeSession(id, force: true) }
-                emit(.lanAccessLapsed)
-            }
         }
 
         for id in Array(sessions.keys) {

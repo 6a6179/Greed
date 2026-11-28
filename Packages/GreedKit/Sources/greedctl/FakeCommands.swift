@@ -5,9 +5,9 @@ import GreedSupport
 import GreedTestSupport
 
 enum FakeCommands {
-    /// `fake-phone --lan-auth`: the real engine with LAN access `authenticated`, where a client that connects over `::1`
-    /// is rewritten to look like a LAN peer (`fd00::1`) and a client over `127.0.0.1` stays loopback. That is how the LAN
-    /// handshake is exercised on one machine without a wildcard listener, which the firewall here would prompt for.
+    /// `fake-phone --lan`: the real engine with hotspot access on, where a client that connects over `::1` is rewritten to
+    /// look like a LAN peer (`fd00::1`) and a client over `127.0.0.1` stays loopback. That is how the LAN leg is exercised
+    /// on one machine without a wildcard listener, which the firewall here would prompt for.
     static func fakeLanPhone(_ ctx: Context) async throws -> Int32 {
         let provider = FakePhoneProvider(labMode: ctx.args.value("lab") != "off", hotspotActive: ctx.args.flag("hotspot"))
         let rewrite: @Sendable (GreedProtocol.IPAddress?) -> GreedProtocol.IPAddress? = { peer in
@@ -20,10 +20,9 @@ enum FakeCommands {
             testing: EngineTesting(peerAddress: rewrite)
         )
         let instanceID = "fake-lan-" + String(UInt32.random(in: 0...UInt32.max), radix: 16)
-        let security = SecurityConfig(bindStrategy: .loopbackOnly, lanAccess: .authenticated, targetGuardEnabled: false)
+        let security = SecurityConfig(bindStrategy: .loopbackOnly, lanAccess: .on, targetGuardEnabled: false)
         try await engine.start(ProxyConfiguration(
-            port: try ctx.args.port("port") ?? Wire.phoneProxyPort, lab: LabConfig.simulatorDefault, security: security, instanceID: instanceID,
-            token: AuthToken.generate(), limits: ProxyLimits()
+            port: try ctx.args.port("port") ?? Wire.phoneProxyPort, lab: LabConfig.simulatorDefault, security: security, instanceID: instanceID, limits: ProxyLimits()
         ))
         var bound: UInt16?
         for _ in 0..<500 {
@@ -33,7 +32,7 @@ enum FakeCommands {
             try await Task.sleep(for: .milliseconds(10))
         }
         guard let bound else { throw CommandFailure("listener did not become ready", code: 2) }
-        print("fake LAN phone on port \(bound): 127.0.0.1 is trusted (pairing works), ::1 is treated as a LAN peer (challenge required)")
+        print("fake hotspot phone on port \(bound): 127.0.0.1 is the cable, ::1 is treated as a hotspot peer")
         print("instance \(instanceID)")
         await waitForInterrupt(limit: try ctx.args.double("duration"))
         await engine.stop()
@@ -41,7 +40,7 @@ enum FakeCommands {
     }
 
     static func fakePhone(_ ctx: Context) async throws -> Int32 {
-        if ctx.args.flag("lan-auth") { return try await fakeLanPhone(ctx) }
+        if ctx.args.flag("lan") { return try await fakeLanPhone(ctx) }
         var options = FakePhone.Options()
         options.port = try ctx.args.port("port") ?? Wire.phoneProxyPort
         options.labMode = ctx.args.value("lab") != "off"

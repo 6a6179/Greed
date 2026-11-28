@@ -28,11 +28,25 @@ public enum BindStrategy: String, Codable, Sendable, CaseIterable {
     case loopbackOnly
 }
 
+/// Whether a device on the phone's own network, such as the Mac on its hotspot, may use the proxy.
+/// On the wire `on` is spelled "open", the word an older Mac already understands, so the cable keeps working across
+/// versions. Decoding accepts every spelling any build has written and never throws: anything unknown is `off`.
 public enum LanAccess: String, Codable, Sendable, CaseIterable {
     case off
-    case authenticated
-    /// Never persisted across launches; lapses after `Wire.Limits.openLanLifetime`.
-    case open
+    case on = "open"
+
+    public init(from decoder: any Decoder) throws {
+        let text = try? decoder.singleValueContainer().decode(String.self)
+        switch text {
+        case "open", "authenticated", "on": self = .on
+        default: self = .off
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
 }
 
 public enum AudioVariant: String, Codable, Sendable, CaseIterable {
@@ -166,15 +180,18 @@ public struct SecurityConfig: Codable, Sendable, Equatable {
         self.targetGuardEnabled = targetGuardEnabled
     }
 
+    private enum CodingKeys: String, CodingKey { case bindStrategy, lanAccess, targetGuardEnabled }
+
+    /// A missing or unreadable `lanAccess` means off; it never costs the other two settings.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bindStrategy = try c.decode(BindStrategy.self, forKey: .bindStrategy)
+        lanAccess = (try? c.decodeIfPresent(LanAccess.self, forKey: .lanAccess)) ?? .off
+        targetGuardEnabled = try c.decode(Bool.self, forKey: .targetGuardEnabled)
+    }
+
     public static let deviceDefault = SecurityConfig(bindStrategy: .wildcardNoCellular, lanAccess: .off, targetGuardEnabled: true)
     public static let simulatorDefault = SecurityConfig(bindStrategy: .loopbackOnly, lanAccess: .off, targetGuardEnabled: true)
-
-    /// What may be restored from storage at launch: open LAN access is never carried over.
-    public func sanitizedForLaunch() -> SecurityConfig {
-        var copy = self
-        if copy.lanAccess == .open { copy.lanAccess = .off }
-        return copy
-    }
 }
 
 public struct ConfigResponse: Codable, Sendable, Equatable {
@@ -400,36 +417,6 @@ public struct MarkRequest: Codable, Sendable, Equatable {
     public var label: String
 
     public init(label: String) { self.label = label }
-}
-
-public struct PairAddress: Codable, Sendable, Equatable {
-    public var interface: String
-    /// `"ipv4"` or `"ipv6"`.
-    public var family: String
-    public var address: String
-
-    public init(interface: String, family: String, address: String) {
-        self.interface = interface
-        self.family = family
-        self.address = address
-    }
-}
-
-/// Body of `GET /greed/v1/pair`, answered to loopback peers only. `token` is base64url.
-public struct PairResponse: Codable, Sendable, Equatable {
-    public var apiVersion: Int
-    public var instanceID: String
-    public var port: UInt16
-    public var token: String
-    public var addresses: [PairAddress]
-
-    public init(apiVersion: Int = Wire.apiVersion, instanceID: String, port: UInt16, token: String, addresses: [PairAddress]) {
-        self.apiVersion = apiVersion
-        self.instanceID = instanceID
-        self.port = port
-        self.token = token
-        self.addresses = addresses
-    }
 }
 
 public struct InterfaceSurveyEntry: Codable, Sendable, Equatable {

@@ -208,8 +208,8 @@ struct PeerAdmissionTests {
     }
 
     @Test func decisionMatrix() {
-        func decide(_ peer: String, _ lan: LanAccess, loopbackIface: Bool? = nil) -> AdmissionDecision {
-            PeerAdmission.decide(peer: IPAddress(string: peer)!, lanAccess: lan, arrivedOnLoopbackInterface: loopbackIface)
+        func decide(_ peer: String, _ lan: LanAccess, loopbackIface: Bool? = nil, joinedWifi: Bool? = nil) -> AdmissionDecision {
+            PeerAdmission.decide(peer: IPAddress(string: peer)!, lanAccess: lan, arrivedOnLoopbackInterface: loopbackIface, arrivedOnJoinedWifi: joinedWifi)
         }
         for lan in LanAccess.allCases {
             #expect(decide("127.0.0.1", lan) == .admit)
@@ -217,12 +217,24 @@ struct PeerAdmissionTests {
             #expect(decide("8.8.8.8", lan) == .refuse(.nonLocalPeer), "global peers are refused in every mode")
             #expect(decide("2606:4700::1", lan) == .refuse(.nonLocalPeer))
             #expect(decide("127.0.0.1", lan, loopbackIface: false) == .refuse(.spoofedLoopback))
+            #expect(decide("8.8.8.8", lan, joinedWifi: false) == .refuse(.nonLocalPeer), "no evidence about Wi-Fi never admits a global peer")
         }
         #expect(decide("172.20.10.2", .off) == .refuse(.lanAccessOff))
-        #expect(decide("172.20.10.2", .authenticated) == .admitAfterChallenge)
-        #expect(decide("172.20.10.2", .open) == .admit)
-        #expect(decide("fe80::1", .authenticated) == .admitAfterChallenge)
+        #expect(decide("172.20.10.2", .on) == .admit)
+        #expect(decide("fe80::1", .on) == .admit)
         #expect(decide("fd00::1", .off) == .refuse(.lanAccessOff))
-        #expect(decide("169.254.1.1", .authenticated) == .admitAfterChallenge)
+        #expect(decide("169.254.1.1", .on) == .admit)
+    }
+
+    @Test func aPeerOnTheJoinedWifiIsRefusedOnPositiveEvidenceOnly() {
+        func decide(_ peer: String, _ lan: LanAccess, _ joined: Bool?) -> AdmissionDecision {
+            PeerAdmission.decide(peer: IPAddress(string: peer)!, lanAccess: lan, arrivedOnJoinedWifi: joined)
+        }
+        #expect(decide("192.168.1.5", .on, true) == .refuse(.joinedWifi))
+        #expect(decide("fd00::5", .on, true) == .refuse(.joinedWifi))
+        #expect(decide("192.168.1.5", .on, false) == .admit)
+        #expect(decide("192.168.1.5", .on, nil) == .admit, "unsure admits")
+        #expect(decide("192.168.1.5", .off, true) == .refuse(.lanAccessOff), "the switch is judged first")
+        #expect(PeerAdmission.decide(peer: IPAddress(string: "127.0.0.1")!, lanAccess: .on, arrivedOnJoinedWifi: true) == .admit, "the cable is never the joined Wi-Fi")
     }
 }

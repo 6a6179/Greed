@@ -63,7 +63,7 @@ Wait for `ready`. A request made before the first state is printed is held for u
 | `lockedOrUntrusted` | a device is attached but will not talk | unlock it, tap Trust, wait a few seconds |
 | `appNotListening` | the device is there, nothing listens on port 41080 | open Greed and tap Start |
 | `phoneSuspended` | the connection is accepted and nobody answers, or the Mac is still on the phone's network and nothing answers there: the app is suspended or the phone is locked (the Mac shows "iPhone not answering") | unlock the phone and bring Greed to the foreground. If the phone's own journal shows no suspension, the link is the problem, not the app. If this happens while Greed should be running, that is a T6 failure |
-| `offNetwork` | the link over the network worked, and the Mac is no longer on a network where the phone answered (the Mac shows "iPhone not on this network"). A network that reuses the phone's address, a link-local or manually entered address, or an address that discovery's cap on candidates cut off, still reads `phoneSuspended` | join the phone's Wi-Fi or hotspot again, or plug in |
+| `offNetwork` | the link over the network worked, and the Mac is no longer on a network where the phone answered (the Mac shows "iPhone not on this network"). A network that reuses the phone's address, a link-local or manually entered address, or an address that discovery's cap on candidates cut off, still reads `phoneSuspended` | join the phone's hotspot again, or plug in |
 | `noCellular` | the app is serving but has no cellular path | check Cellular Data for Greed, airplane mode, signal |
 | `hotspotActive` | works, but Personal Hotspot is on | expected only in T8 |
 | `apiMismatch` | app and Mac tool speak different API versions | rebuild both from the same commit |
@@ -126,7 +126,7 @@ and the phone log:
 | **Pass** | `PASS`: 20 of 20 status requests answered, the slowest under 1000 ms. It also prints the app's full status; check `api 1`, the git SHA you expect, and `listener ready`. |
 | **`appNotListening` / connection refused** | Greed is not running or has no listener on 41080. Tap Start. If it is running, read the Main screen for the listener state. |
 | **`phoneSuspended` / no bytes** | The app was suspended, or the phone is locked and passes nothing over USB. Unlock it, bring Greed to the foreground and retest. Repeats while it is in the foreground are a phone bug. |
-| **`offNetwork`** | The Mac left the network the phone was reached on. Join that Wi-Fi or hotspot again, or use the cable. |
+| **`offNetwork`** | The Mac left the network the phone was reached on. Join the phone's hotspot again, or use the cable. |
 | **`muxError` / `lockedOrUntrusted`** | usbmuxd refuses the connection. Unlock the phone, accept Trust, try another cable or port. |
 | **Everything fails** but `"$GC" devices` shows the phone | Compare with Apple's own tool in the next step before blaming the native client. |
 
@@ -142,7 +142,7 @@ Then, in the main Terminal:
 curl -sS -H 'X-Greed: 1' http://127.0.0.1:47081/greed/v1/status
 ```
 
-If `iproxy` works and `greedctl` does not, the bug is in this repository's usbmux client. If both fail while `"$GC" devices` lists the phone, the USB link itself is the problem on this iOS version, and the plan's fallbacks (USB-Ethernet link-local, the shared Wi-Fi LAN listener) are the next things to try. Stop `iproxy` with Control-C when done.
+If `iproxy` works and `greedctl` does not, the bug is in this repository's usbmux client. If both fail while `"$GC" devices` lists the phone, the USB link itself is the problem on this iOS version, and the plan's fallbacks (USB-Ethernet link-local, the hotspot listener) are the next things to try. Stop `iproxy` with Control-C when done.
 
 ## T3. Carrier speed with the hotspot off (the make-or-break test)
 
@@ -300,7 +300,7 @@ Read `suspensions` and the last gap.
 | **K1 fails, K4 passes** | Background keepalive is not enough on this iOS version. Climb the ladder (location with its background activity session, audio, both, Always authorization) and keep the lowest rung that passes. If none does, the foreground hold is the only reliable mode. |
 | **Phone reports no gap but the Mac's probes fail** | The USB link is the problem, not the app. Check the accessory setting from section 0. |
 | **`phoneSuspended` right when the screen locks** | Expected for K0 and for any mode that does not work. |
-| **"The iPhone is not answering" but the phone reports no gap** | The USB link is silent while the phone is locked, not the app. With LAN fallback on and the phone paired, the Mac keeps using the LAN and says so in a note; the USB cable is probed again every 15 s, or at once on a plug, unplug or wake. |
+| **"The iPhone is not answering" but the phone reports no gap** | The USB link is silent while the phone is locked, not the app. With Hotspot fallback on, Hotspot access on in the phone's Security screen and the Mac on the phone's hotspot, the Mac keeps using the hotspot and says so in a note; the USB cable is probed again every 15 s, or at once on a plug, unplug or wake. |
 
 ## T7. Load
 
@@ -314,7 +314,7 @@ This opens 300 transfers of 1 MiB each, 100 at a time, then runs one 60 second b
 
 Why 100 at a time: the phone refuses new handshakes beyond 128 in progress at once (the design's handshake cap). A burst of 300 simultaneous connects therefore produces refusals by design, which shows up as SOCKS reply `0x01` and a rising `refused` count.
 
-The `refused` count includes every reason, not only the handshake cap. To see why, run `"$GC" status` (the `refused by` line), open Details > Diagnostics on the phone (Refused), or open the ··· menu > Diagnostics on the Mac. The reasons are `too many at once` (this cap), `went quiet before asking for anything` (a connection that opened and said nothing), `blocked destination` (with what kind of address), `wrong LAN token` and a few more. The counts are totals since the phone app started and start again at zero when it restarts. A phone app built before this feature reports only the total, and `status` says so. A real browser opens far fewer at once. If you want to see the cap, run with `--concurrency 300`, and expect failures.
+The `refused` count includes every reason, not only the handshake cap. To see why, run `"$GC" status` (the `refused by` line), open Details > Diagnostics on the phone (Refused), or open the ··· menu > Diagnostics on the Mac. The reasons are `too many at once` (this cap), `went quiet before asking for anything` (a connection that opened and said nothing), `blocked destination` (with what kind of address), `Hotspot access is off`, `on the same Wi-Fi, not the hotspot` and a few more. The counts are totals since the phone app started and start again at zero when it restarts. A phone app built before this feature reports only the total, and `status` says so. A real browser opens far fewer at once. If you want to see the cap, run with `--concurrency 300`, and expect failures.
 
 | | |
 |---|---|
@@ -356,7 +356,7 @@ Then turn the hotspot off and repeat it once more.
 | **Pass** | The egress interface and address prefix are unchanged by the hotspot, and the speed with the hotspot on is at least half of T3's. |
 | **Egress interface or speed changes** | With the hotspot on, the pinned connection moved to another cellular context. Try the other egress policies (`config --egress cellularInterface`, then `systemDefault`) and repeat. If none holds, the rule becomes "the hotspot must be off", with a warning when it is on. |
 
-This test covers the hotspot's effect on the cellular pin over USB. Joining the Mac to the phone's hotspot network, the LAN link and the bypass counter are T14.
+This test covers the hotspot's effect on the cellular pin over USB. Joining the Mac to the phone's hotspot network, the hotspot link and the bypass counter are T14.
 
 ## T9. Overnight soak
 
@@ -574,17 +574,15 @@ After every row:
 
 ### T14. LAN and hotspot (Mac side)
 
-A USB cable that is attached but silent no longer blocks a working LAN link: if the USB probe fails and the paired phone answers on the LAN, the Mac uses the LAN (`link` stays `lan`, `usbSilent` is true in the JSON snapshot, and `usbSilentDetail` says what the cable did). `forward` prints a `USB attached but not answering` line when that changes (and `USB is no longer silent` when it clears), and Diagnostics shows a `USB cable` row. One missed LAN probe does not move the route to the silent cable; the LAN keeps it until it has failed twice in a row. It uses USB again as soon as USB answers.
+A USB cable that is attached but silent no longer blocks a working hotspot link: if the USB probe fails and the phone answers over the hotspot, the Mac uses the hotspot (`link` stays `lan` in the JSON, `usbSilent` is true in the snapshot, and `usbSilentDetail` says what the cable did). `forward` prints a `USB attached but not answering` line when that changes (and `USB is no longer silent` when it clears), and Diagnostics shows a `USB cable` row. One missed probe does not move the route to the silent cable; the hotspot keeps it until it has failed twice in a row. It uses USB again as soon as USB answers.
 
-This is the fallback link: when the USB cable is out, the Mac reaches the phone over the network it shares with it. The phone checks a token-based proof from the Mac before it serves anyone. The Mac does not check the phone in return, and nothing on this leg is encrypted: anyone on the same network can read the traffic, and a device that answers at the phone's address can pretend to be it. Use it only on a network you trust, such as your own phone's hotspot. It is off by default and only the phone's own Details > Security screen can allow it. Two things must be true first. On the phone, Details > Security > LAN access is **Token** (not Off). On the Mac, the pairing token must have been fetched over USB once, which `lan probe --pair` does and stores in `~/Library/Application Support/Greed/pairing.json` with mode 600:
+This is the fallback link: when the USB cable is out, the Mac reaches the phone over the phone's own hotspot. There is no pairing, token or password. With Hotspot access on, any device on the hotspot can use the phone's data, and nothing on this leg is encrypted, so anyone on the hotspot can read the traffic. The Mac does not check what answers as the phone: with Hotspot fallback on (the default) and no cable, it asks the default router's port on whatever network it is on, as a paired 1.0 Mac did, and trusts anything that answers `status` there. That router is already on the path of all the Mac's traffic, so a device pretending to be the phone gains nothing it does not have. The status it gives away to any device on the hotspot includes the app version, the bundle ID and the signing expiry dates. It is off by default and only the phone's own Details > Security screen can turn it on. The phone is meant to refuse a device on a Wi-Fi network the phone has joined, when it can tell: the device's link-local scope is the Wi-Fi interface, or its address is in the Wi-Fi's subnet, or the connection's path names only the Wi-Fi. A device that is on-link on another interface (the hotspot) is never refused by the path guess, and when the phone cannot tell it lets the device in. See the check at the end of this test; nothing here has run that on a real phone.
 
-```bash
-"$GC" lan probe --pair
-```
+On the phone, set Details > Security > Hotspot access to on. Over the hotspot the phone answers `ping`, `status` and `time` and nothing else; everything else (`survey`, `config`, `log`, `export`, `mark`, `selftest`) answers only over the cable. Both apps must be 1.1 for this link: a 1.0 phone or Mac cannot use the hotspot with a 1.1 one, while the cable works between any two versions.
 
 The first time, macOS may ask whether Greed may find devices on your local network. Allow it for the app you are running (Terminal for `greedctl`).
 
-With the phone on Wi-Fi and the Mac on the same Wi-Fi, unplug nothing yet:
+With the cable in and the Mac on the phone's hotspot (so the phone's addresses are read over USB), run:
 
 ```bash
 "$GC" lan probe
@@ -592,11 +590,10 @@ With the phone on Wi-Fi and the Mac on the same Wi-Fi, unplug nothing yet:
 
 | | |
 |---|---|
-| **Pass** | The list of candidates is in this order: default routers the Mac already uses, then addresses the phone listed for itself over USB that share a subnet with a Mac interface, then manual entries. At least one line says `USABLE ... authenticated, instance ...`, and the last line says which the app would use. |
-| **`no challenge: ... LAN access is probably off`** | The phone closed or ignored the connection. Set Details > Security > LAN access to Token on the phone. |
-| **`rejected: ... wrong or rotated token`** | Run `"$GC" lan probe --pair` again over USB. Rotating the token on the phone invalidates the stored one. |
+| **Pass** | The list of candidates is in this order: default routers the Mac already uses, then addresses the phone listed for itself over USB that share a subnet with a Mac interface, then manual entries. At least one line says `USABLE ... answered, instance ...`, and the last line says which the app would use. |
+| **`rejected: the phone closed the connection without answering (Hotspot access is off ...)`** | The phone dropped the connection. Turn on Details > Security > Hotspot access on the phone, or the Mac is not on the phone's hotspot. |
 | **`no candidates`** | The Mac has no interface on the phone's network. Try `--manual 192.168.x.y%en0`. |
-| **Wi-Fi client isolation** | Some routers block device-to-device traffic. Every candidate then shows `unreachable`. This is a network property, not a bug; use the hotspot case below. |
+| **`unreachable`** | The Mac cannot reach the address. Check that the Mac is on the phone's hotspot. |
 
 The hotspot case is the one this leg is for. Turn Personal Hotspot on, join the Mac to the phone's network (System Settings > Wi-Fi), and unplug USB. Then:
 
@@ -604,7 +601,7 @@ The hotspot case is the one this leg is for. Turn Personal Hotspot on, join the 
 "$GC" lan probe
 ```
 
-On a hotspot the phone is the Mac's default router, so candidate 1 should be it, with `(default router)`. No address is built in; if the carrier or iOS changes the hotspot subnet, discovery follows.
+On a hotspot the phone is the Mac's default router, so candidate 1 should be it, with `(default router)`. No address is built in, on either side; if the carrier or iOS changes the hotspot subnet, or the Mac reaches the phone only at its IPv6 link-local address, discovery follows. Addresses the phone lists on its own Wi-Fi (`en0`) are not dialled.
 
 | | |
 |---|---|
@@ -617,7 +614,7 @@ Then the bypass counter. Join the Mac to the hotspot while USB stays plugged in,
 curl -sS -o /dev/null --max-time 60 https://speed.cloudflare.com/__down?bytes=50000000
 ```
 
-The link snapshot carries the warning and the counter: `warnings` and `lan.bypassedBytes`. `greedctl forward` prints it as JSON with `--json` when you ask it to watch for bypass (`--monitor-bypass`; add `--lan` to also use the LAN as a fallback):
+The link snapshot carries the warning and the counter: `warnings` and `lan.bypassedBytes`. `greedctl forward` prints it as JSON with `--json` when you ask it to watch for bypass (`--monitor-bypass`; add `--lan` to also use the hotspot as a fallback):
 
 ```bash
 "$GC" forward --json --monitor-bypass --duration 90
@@ -629,7 +626,21 @@ Run the `curl` in another Terminal while that runs.
 |---|---|
 | **Pass** | `warnings` contains `hotspotActive`, and about 50 MB shows up as `bypassed` (within 15 to 20 percent; the counter measures the interface, not the process). |
 | **Counter stays at 0** | Either the Mac's default router on that interface is not an address the phone lists for itself (the counter only watches interfaces it can tie to the phone), or the numbers are below the 8 KiB per-sample noise floor. Record `lan.hotspotInterfaces` and the phone's `get survey`. |
-| **Counter counts Greed's own traffic** | Only possible on the LAN link, where the subtraction uses a 1.15 overhead factor for headers. Record the ratio of `bypassedBytes` to the megabytes you moved. |
+| **Counter counts Greed's own traffic** | Only possible on the hotspot link, where the subtraction uses a 1.15 overhead factor for headers. Record the ratio of `bypassedBytes` to the megabytes you moved. |
+
+The last check is the refusal of a Wi-Fi network the phone has joined. Nothing in this repository could run it, so this is the first time it runs anywhere. Put the phone and the Mac on the same ordinary Wi-Fi network (not the phone's hotspot), turn Hotspot access on, and pull the cable. Then:
+
+```bash
+"$GC" lan probe --manual PHONE_WIFI_ADDRESS
+```
+
+Use the phone's address on that Wi-Fi (Settings > Wi-Fi > the network's info button).
+
+| | |
+|---|---|
+| **Pass** | The probe says `rejected: the phone closed the connection without answering ...` and the Mac app gets no link (it stays on "USB silent" or "iPhone not answering", never "On · Hotspot"). On the phone, Details > Diagnostics > Refused counts `on the same Wi-Fi, not the hotspot`. |
+| **Fail: the line is `USABLE`** | The phone let a device on a joined Wi-Fi network use it. The check lets a device in when it cannot tell, so the phone could not tell here. Record the phone's `get survey`, the iOS version and whether the Mac reached the phone by IPv4 or IPv6 link-local, and turn Hotspot access off on any network you do not trust. |
+| **Fail the other way: refused on the hotspot** | The owner's own hotspot link was refused as the same Wi-Fi. Record the phone's `get survey` with the hotspot on; the rule must never block the hotspot. |
 
 ### Fresh rollback
 

@@ -89,7 +89,7 @@ struct ControlRouteTests {
             ("POST", "/greed/v1/mark", .route(.mark)),
             ("GET", "/greed/v1/log", .route(.log)),
             ("GET", "/greed/v1/export", .route(.export)),
-            ("GET", "/greed/v1/pair", .route(.pair)),
+            ("GET", "/greed/v1/pair", .notFound),
             ("GET", "/greed/v1/time", .route(.time)),
             ("POST", "/greed/v1/status", .methodNotAllowed(allowed: ["GET"])),
             ("GET", "/greed/v1/selftest", .methodNotAllowed(allowed: ["POST"])),
@@ -107,13 +107,13 @@ struct ControlRouteTests {
     }
 
     @Test func everyRouteIsListedWithItsPath() {
-        #expect(Set(ControlRoute.allCases.map(\.rawValue)) == ["ping", "status", "survey", "selftest", "config", "mark", "log", "export", "pair", "time"])
+        #expect(Set(ControlRoute.allCases.map(\.rawValue)) == ["ping", "status", "survey", "selftest", "config", "mark", "log", "export", "time"])
         for route in ControlRoute.allCases {
             #expect(route.path == "/greed/v1/" + route.rawValue)
             #expect(ControlAPI.resolve(method: route.allowedMethods[0], path: route.path) == .route(route))
         }
-        #expect(ControlRoute.pair.loopbackOnly)
-        #expect(ControlRoute.allCases.filter(\.loopbackOnly) == [.pair])
+        // A device on the hotspot gets what the Mac's link needs over it and nothing else.
+        #expect(ControlRoute.allCases.filter { !$0.loopbackOnly } == [.ping, .status, .time])
     }
 
     @Test func queryParsing() {
@@ -297,18 +297,54 @@ struct ControlModelTests {
         #expect(raws(EgressPolicy.self) == ["cellularRequired", "wifiProhibited", "cellularInterface", "systemDefault"])
         #expect(raws(IPv4LiteralStrategy.self) == ["direct", "pref64", "gaiSynthesis", "auto"])
         #expect(raws(BindStrategy.self) == ["wildcardNoCellular", "wildcard", "loopbackOnly"])
-        #expect(raws(LanAccess.self) == ["off", "authenticated", "open"])
+        #expect(raws(LanAccess.self) == ["off", "open"], "on is spelled open on the wire")
         #expect(raws(KeepaliveLayer.self) == ["foregroundHold", "silentAudio", "location"])
         #expect(throws: DecodingError.self) { try GreedJSON.decode(EgressPolicy.self, from: Array("\"bogus\"".utf8)) }
     }
 
-    @Test func openLanAccessIsNeverRestoredAtLaunch() {
-        var s = SecurityConfig.deviceDefault
-        s.lanAccess = .open
-        #expect(s.sanitizedForLaunch().lanAccess == .off)
-        s.lanAccess = .authenticated
-        #expect(s.sanitizedForLaunch().lanAccess == .authenticated)
-        #expect(Wire.Limits.openLanLifetime == 3600)
+    @Test func lanAccessEncodesExactlyOffAndOpen() throws {
+        #expect(String(decoding: try GreedJSON.encode([LanAccess.off, .on]), as: UTF8.self) == #"["off","open"]"#)
+    }
+
+    @Test func lanAccessDecodesEverySpellingAndNeverThrows() throws {
+        func decode(_ json: String) throws -> LanAccess { try GreedJSON.decode([LanAccess].self, from: Array(json.utf8))[0] }
+        #expect(try decode(#"["off"]"#) == .off)
+        #expect(try decode(#"["open"]"#) == .on)
+        #expect(try decode(#"["authenticated"]"#) == .on)
+        #expect(try decode(#"["on"]"#) == .on)
+        #expect(try decode(#"["bogus"]"#) == .off)
+        #expect(try decode(#"[""]"#) == .off)
+        #expect(try decode("[7]") == .off)
+        #expect(try decode("[null]") == .off)
+        #expect(try decode(#"[{"a":1}]"#) == .off)
+    }
+
+    @Test func aStatusCarryingAnySpellingStillDecodes() throws {
+        let base = String(decoding: try GreedJSON.encode(Self.status), as: UTF8.self)
+        #expect(base.contains(#""lanAccess":"off""#))
+        for (spelling, expected) in [("off", LanAccess.off), ("open", .on), ("authenticated", .on), ("on", .on), ("garbage", .off)] {
+            let json = base.replacingOccurrences(of: #""lanAccess":"off""#, with: #""lanAccess":"\#(spelling)""#)
+            #expect(try GreedJSON.decode(StatusResponse.self, from: Array(json.utf8)).lanAccess == expected, "\(spelling)")
+        }
+        let on = try GreedJSON.encode(StatusResponse(
+            appVersion: "1", gitSHA: "x", instanceID: "i", isSimulator: false, uptimeSeconds: 0, appState: .active,
+            listener: Self.status.listener, sessions: Self.status.sessions, bytesUp: 0, bytesDown: 0, keepalive: Self.status.keepalive,
+            lastSuspensionGapSeconds: nil, suspensionCount: 0, egressPolicy: .cellularRequired, cellular: .unknown,
+            hotspotActive: false, labMode: false, lanAccess: .on, bundleID: "b", signingExpiry: nil, backgroundModes: []
+        ))
+        #expect(String(decoding: on, as: UTF8.self).contains(#""lanAccess":"open""#), "an old Mac reads this with its strict enum")
+    }
+
+    @Test func aSecurityConfigKeepsItsOtherSettingsWhateverLanAccessSays() throws {
+        for spelling in ["authenticated", "open", "on", "off", "nonsense"] {
+            let json = #"{"bindStrategy":"wildcard","lanAccess":"\#(spelling)","targetGuardEnabled":false}"#
+            let c = try GreedJSON.decode(SecurityConfig.self, from: Array(json.utf8))
+            #expect(c.bindStrategy == .wildcard && !c.targetGuardEnabled, "\(spelling)")
+        }
+        let authenticated = #"{"bindStrategy":"wildcard","lanAccess":"authenticated","targetGuardEnabled":false}"#
+        #expect(try GreedJSON.decode(SecurityConfig.self, from: Array(authenticated.utf8)).lanAccess == .on)
+        let missing = #"{"bindStrategy":"wildcard","targetGuardEnabled":false}"#
+        #expect(try GreedJSON.decode(SecurityConfig.self, from: Array(missing.utf8)).lanAccess == .off)
     }
 
     @Test func partialLabConfigBodiesAreRejected() {
@@ -317,8 +353,6 @@ struct ControlModelTests {
     }
 
     @Test func otherBodiesRoundTrip() throws {
-        let pair = PairResponse(instanceID: "i", port: 41080, token: AuthToken.generate().base64URL, addresses: [PairAddress(interface: "bridge100", family: "ipv4", address: "172.20.10.1")])
-        #expect(try GreedJSON.decode(PairResponse.self, from: GreedJSON.encode(pair)) == pair)
         let ping = PingResponse(seq: 4, uptimeNanos: 99)
         #expect(try GreedJSON.decode(PingResponse.self, from: GreedJSON.encode(ping)) == ping)
         let survey = SurveyResponse(interfaces: [InterfaceSurveyEntry(name: "lo0", index: 1, functionalType: "loopback", flags: ["up"], addresses: ["127.0.0.1/8"])], hotspotActive: false)
@@ -345,7 +379,7 @@ struct ControlModelTests {
         #expect(Wire.controlHeaderName == "X-Greed" && Wire.controlHeaderValue == "1")
         #expect(Wire.controlAllowedHosts == ["127.0.0.1", "localhost", "[::1]"])
         #expect(Wire.Limits.handshakeBufferCap == 16 * 1024)
-        #expect(Wire.Limits.handshakeDeadline == 10 && Wire.Limits.connectTimeout == 15 && Wire.Limits.lanAuthDeadline == 2)
+        #expect(Wire.Limits.handshakeDeadline == 10 && Wire.Limits.connectTimeout == 15 && Wire.Limits.refusingDeadline == 2)
         #expect(Wire.Limits.sessionCap == 512)
         #expect(Wire.Limits.relayChunk == 128 * 1024)
     }

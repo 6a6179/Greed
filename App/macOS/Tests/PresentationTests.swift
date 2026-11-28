@@ -5,6 +5,12 @@ import GreedProtocol
 import Testing
 
 @Suite struct PresentationTests {
+    @Test func diagnosticsNamesTheHotspotLinkInPlainWords() {
+        #expect(HotspotWords.link(.lan) == "Hotspot")
+        #expect(HotspotWords.link(.usb) == "USB")
+        #expect(HotspotWords.link(.none) == "None")
+    }
+
     static func make(_ mode: Mode, _ snapshot: LinkSnapshot?, switchingTo: Mode? = nil, startError: String? = nil, killSwitch: Bool = true) -> Presentation {
         .make(Presentation.Input(mode: mode, switchingTo: switchingTo, startError: startError, snapshot: snapshot, helperState: nil, killSwitch: killSwitch))
     }
@@ -32,7 +38,7 @@ import Testing
 
     @Test func lanLinkIsNamed() throws {
         let p = Self.make(.direct, try TestSnapshot.make(link: .lan))
-        #expect(p.headline == "On · LAN")
+        #expect(p.headline == "On · Hotspot")
     }
 
     @Test func theHeadlineNeverNamesALinkThatIsNotThere() throws {
@@ -72,8 +78,8 @@ import Testing
     @Test func readyOverLanWithASilentCableSaysSoInANote() throws {
         let p = Self.make(.direct, try TestSnapshot.make(link: .lan, usbSilent: true))
         #expect(p.glyph == .ready)
-        #expect(p.headline == "On · LAN")
-        #expect(p.notes == ["USB silent. Using LAN."])
+        #expect(p.headline == "On · Hotspot")
+        #expect(p.notes == ["USB silent. Using hotspot."])
         #expect(p.warnings.isEmpty)
         #expect(Self.make(.direct, try TestSnapshot.make(link: .lan)).notes.isEmpty)
     }
@@ -116,7 +122,7 @@ import Testing
             #expect(switching == idle)
             #expect(switching.glyph == .ready)
         }
-        #expect(Self.make(.direct, try TestSnapshot.make(link: .lan), switchingTo: .systemProxy).headline == "On · LAN")
+        #expect(Self.make(.direct, try TestSnapshot.make(link: .lan), switchingTo: .systemProxy).headline == "On · Hotspot")
     }
 
     @Test func switchingWithAProblemShowsTheProblem() throws {
@@ -205,10 +211,27 @@ import Testing
         let bare = Self.make(.direct, try TestSnapshot.make(state: .hotspotActive))
         #expect(bare.warnings.isEmpty)
         #expect(bare.notes == ["Hotspot on."])
-        // The library text for a LAN fallback the phone does not accept stays whole, in the notes.
-        let armed = LinkWarning(kind: .lanNotArmed, message: "LAN fallback is on here but LAN access is off on the phone.")
+        // The library text for a hotspot fallback the phone does not accept stays whole, in the notes.
+        let armed = LinkWarning(kind: .lanNotArmed, message: "Hotspot access is off on the iPhone.")
         let notArmed = Self.make(.direct, try TestSnapshot.make(warnings: [armed]))
         #expect(notArmed.warnings.isEmpty && notArmed.notes == [armed.message])
+    }
+
+    @Test func fallbackOnWithTheSwitchOffOnThePhoneSaysSoInTheLibrarysOwnWords() throws {
+        let off = StatusResponse.sample(signingExpiry: nil)
+        #expect(off.lanAccess == .off)
+        let warnings = LinkWarnings.compute(phone: off, link: .usb, lanEnabled: true, bypassedBytes: 0, bypassWindowMinutes: 10)
+        let p = Self.make(.direct, try TestSnapshot.make(warnings: warnings, phone: off))
+        #expect(p.warnings.isEmpty)
+        #expect(p.notes == ["Hotspot access is off on the iPhone."])
+    }
+
+    @Test func theMenuAndDiagnosticsWords() {
+        #expect(HotspotWords.fallbackTitle == "Hotspot fallback")
+        #expect(HotspotWords.fallbackHelp == "Uses the iPhone's hotspot when the cable is out.")
+        #expect(HotspotWords.access(.off) == "Off")
+        #expect(HotspotWords.access(.on) == "On")
+        #expect(HotspotWords.access(nil) == "unknown")
     }
 
     @Test func aPhoneAtItsConnectionLimitIsAWarning() throws {

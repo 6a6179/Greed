@@ -109,11 +109,11 @@ struct LogStoreTests {
     @Test func secretsAreScrubbedFromMessagesAndFields() {
         let dir = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let token = AuthToken.generate().base64URL
-        let store = LogStore(directory: dir, redaction: RedactionPolicy(secrets: [token]))
-        store.info("pair", "token is \(token)", fields: ["t": token, "ok": "yes"])
+        let secret = "k3y-" + UUID().uuidString
+        let store = LogStore(directory: dir, redaction: RedactionPolicy(secrets: [secret]))
+        store.info("test", "value is \(secret)", fields: ["t": secret, "ok": "yes"])
         let text = String(decoding: store.exportJSONL(), as: UTF8.self)
-        #expect(!text.contains(token))
+        #expect(!text.contains(secret))
         #expect(text.contains("[redacted]"))
         #expect(store.recent()[0].fields == ["t": "[redacted]", "ok": "yes"])
     }

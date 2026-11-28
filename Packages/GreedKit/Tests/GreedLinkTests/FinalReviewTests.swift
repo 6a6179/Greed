@@ -20,18 +20,14 @@ private func canConnect(_ port: UInt16) -> Bool {
     return withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } } == 0
 }
 
-private func samplePairing(port: UInt16, instanceID: String = "inst") -> PairRecord {
-    PairRecord(instanceID: instanceID, token: "dG9rZW4", port: port, addresses: [])
-}
-
-private func sampleStatus(instanceID: String) -> StatusResponse {
+func sampleStatus(instanceID: String, port: UInt16 = 1) -> StatusResponse {
     StatusResponse(
         apiVersion: Wire.apiVersion, appVersion: "1", gitSHA: "x", instanceID: instanceID, isSimulator: false, uptimeSeconds: 1, appState: .active,
-        listener: ListenerStatus(state: .ready, bindStrategy: .loopbackOnly, restarts: 0, port: 1),
+        listener: ListenerStatus(state: .ready, bindStrategy: .loopbackOnly, restarts: 0, port: port),
         sessions: SessionCounts(active: 0, total: 0, refused: 0), bytesUp: 0, bytesDown: 0, keepalive: KeepaliveStatus(),
         lastSuspensionGapSeconds: nil, suspensionCount: 0, egressPolicy: .cellularRequired,
         cellular: CellularStatus(status: .satisfied, supportsIPv4: true, supportsIPv6: true), hotspotActive: false, labMode: false,
-        lanAccess: .authenticated, bundleID: "b", signingExpiry: nil, backgroundModes: [])
+        lanAccess: .on, bundleID: "b", signingExpiry: nil, backgroundModes: [])
 }
 
 private struct OneSource: CandidateSource {
@@ -137,15 +133,30 @@ extension LinkTests {
             #expect(started.duration(to: .now) < .seconds(1), "the wait must not sleep out its timeout")
         }
 
-        @Test func aFailingPairingRefreshIsNotRetriedEveryCycle() {
+        @Test func aFailingAddressRefreshIsNotRetriedEveryCycle() {
             var options = LanOptions()
             options.enabled = true
             let lan = LanState(options: options)
             let status = sampleStatus(instanceID: "phone-b")
             #expect(lan.needsRefresh(now: 100, status: status))
-            lan.noteRefreshAttempt(now: 100)  // the fetch failed, so the pairing still differs
+            lan.noteRefreshAttempt(now: 100)  // the survey failed, so the phone's addresses are still not known
             #expect(!lan.needsRefresh(now: 105, status: status))
             #expect(lan.needsRefresh(now: 111, status: status))
+        }
+
+        @Test func theLanPortIsTheOptionThenWhatThePhoneReportedThenTheDefault() {
+            var options = LanOptions()
+            let lan = LanState(options: options)
+            #expect(lan.port == Wire.phoneProxyPort)
+            lan.noteUsbStatus(sampleStatus(instanceID: "a", port: 5555))
+            #expect(lan.port == 5555)
+            options.port = 6666
+            #expect(LanState(options: options).port == 6666)
+            // A status that names no port leaves the last one alone.
+            var unnamed = sampleStatus(instanceID: "a")
+            unnamed.listener.port = nil
+            lan.noteUsbStatus(unnamed)
+            #expect(lan.port == 5555)
         }
 
         @Test func lanCandidatesUseThePortThePhoneReportedUnlessTheEntryIsManual() async throws {
@@ -155,7 +166,7 @@ extension LinkTests {
             let routerLike = LinkCandidate(host: "10.0.0.9", interface: "en0", origin: .usbLearned)
             let manual = LinkCandidate(host: "10.0.0.10", interface: "en0", origin: .manual, port: 7777)
             options.discovery = { _, _ in LanDiscovery(sources: [OneSource(list: [routerLike, manual])], table: StaticTable(list: [])) }
-            let result = await LanCycle.run(LanCycleInput(pairing: samplePairing(port: 5555), active: nil, options: options))
+            let result = await LanCycle.run(LanCycleInput(phoneAddresses: [], port: 5555, active: nil, options: options))
             #expect(result.candidates.map(\.port) == [5555, 7777])
         }
     }

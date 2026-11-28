@@ -135,32 +135,45 @@ extension ProxyTests {
             #expect(huge == 413)
         }
 
-        @Test func pairIsLoopbackOnlyAndNeverForLanPeers() async throws {
-            let token = AuthToken.generate()
-            let h = try await makeHarness(token: token)
+        @Test func thePairRouteIsGone() async throws {
+            let h = try await makeHarness()
             defer { Task { await h.stop() } }
-            let (status, _, body) = try await fullResponse(h, controlRequest("GET", "/greed/v1/pair"))
-            #expect(status == 200)
-            let pair = try GreedJSON.decode(PairResponse.self, from: body)
-            #expect(pair.token == token.base64URL)
-            #expect(pair.port == h.port)
-            #expect(pair.instanceID == "test-instance")
+            let (status, _, _) = try await fullResponse(h, controlRequest("GET", "/greed/v1/pair"))
+            #expect(status == 404, "an old Mac asking gets the router's ordinary unknown-route answer")
+        }
 
+        @Test func aLanPeerGetsOnlyPingStatusAndTime() async throws {
             var sec = SecurityConfig.simulatorDefault
-            sec.lanAccess = .open
-            let lan = try await makeHarness(security: sec, peer: { _ in GreedProtocol.IPAddress(string: "10.0.0.7") }, token: token)
+            sec.lanAccess = .on
+            let lan = try await makeHarness(security: sec, peer: { _ in GreedProtocol.IPAddress(string: "10.0.0.7") }, labMode: true)
             defer { Task { await lan.stop() } }
-            let (denied, _, deniedBody) = try await fullResponse(lan, controlRequest("GET", "/greed/v1/pair"))
-            #expect(denied == 403)
-            #expect(!String(decoding: deniedBody, as: UTF8.self).contains(token.base64URL))
-            // ...while an ordinary route is still answered for that admitted LAN peer.
-            let (ok, _, _) = try await fullResponse(lan, controlRequest("GET", "/greed/v1/ping"))
-            #expect(ok == 200)
+            for path in ["ping", "status", "time"] {
+                let (status, _, _) = try await fullResponse(lan, controlRequest("GET", "/greed/v1/\(path)"))
+                #expect(status == 200, "\(path)")
+            }
+            let lab = String(decoding: try GreedJSON.encode(LabConfig.simulatorDefault), as: UTF8.self)
+            let mutating: [(String, String, String?)] = [
+                ("GET", "survey", nil), ("GET", "log", nil), ("GET", "export", nil), ("GET", "config", nil),
+                ("PUT", "config", lab), ("POST", "mark", #"{"label":"x"}"#), ("POST", "selftest", nil),
+            ]
+            for (method, path, body) in mutating {
+                let request = body.map { controlRequest(method, "/greed/v1/\(path)", body: $0) } ?? controlRequest(method, "/greed/v1/\(path)")
+                let (status, _, reply) = try await fullResponse(lan, request)
+                #expect(status == 403, "\(method) \(path)")
+                #expect(String(decoding: reply, as: UTF8.self).contains("loopback only"), "\(method) \(path)")
+            }
+            #expect(lan.provider.appliedLabConfigs.isEmpty, "a LAN peer changed the lab config")
+            #expect(await lan.snapshot().lab == .simulatorDefault)
+            #expect(await lan.snapshot().security == sec)
+        }
 
-            let tokenless = try await makeHarness()
-            defer { Task { await tokenless.stop() } }
-            let (none, _, _) = try await fullResponse(tokenless, controlRequest("GET", "/greed/v1/pair"))
-            #expect(none == 503)
+        @Test func theSameRoutesAnswerOnTheCable() async throws {
+            let h = try await makeHarness(labMode: true)
+            defer { Task { await h.stop() } }
+            for (method, path) in [("GET", "survey"), ("GET", "log"), ("GET", "export"), ("GET", "config")] {
+                let (status, _, _) = try await fullResponse(h, controlRequest(method, "/greed/v1/\(path)"))
+                #expect(status == 200, "\(path)")
+            }
         }
 
         @Test func markLogExportTimeSurveyAndSelftest() async throws {
@@ -215,10 +228,10 @@ extension ProxyTests {
                 sessions: SessionCounts(active: 0, total: 0, refused: 0), refusedByReason: [:], dialFailures: [:],
                 egressInterfaces: [:], bytesUp: 0, bytesDown: 0, upBytesPerSecond: 0, downBytesPerSecond: 0,
                 cellular: .unknown, lab: .simulatorDefault, security: .simulatorDefault, uptimeSeconds: 1,
-                suspensionCount: 0, deviceSleepCount: 0, lastSuspensionGapSeconds: nil, openLanSecondsRemaining: nil,
+                suspensionCount: 0, deviceSleepCount: 0, lastSuspensionGapSeconds: nil,
                 learnedNAT64Prefixes: []
             )
-            let ctx = ControlContext(snapshot: snap, instanceID: "i", token: nil, pingSequence: 7, uptimeNanos: 99)
+            let ctx = ControlContext(snapshot: snap, instanceID: "i", pingSequence: 7, uptimeNanos: 99)
             guard case .complete(let head) = HTTPHeadParser.parse(Array(controlRequest("GET", "/greed/v1/ping").utf8)) else {
                 Issue.record("head did not parse")
                 return
@@ -237,10 +250,10 @@ extension ProxyTests {
                 sessions: sessions, refusedByReason: [:], dialFailures: [:],
                 egressInterfaces: [:], bytesUp: 0, bytesDown: 0, upBytesPerSecond: 0, downBytesPerSecond: 0,
                 cellular: .unknown, lab: .simulatorDefault, security: .simulatorDefault, uptimeSeconds: 1,
-                suspensionCount: 0, deviceSleepCount: 0, lastSuspensionGapSeconds: nil, openLanSecondsRemaining: nil,
+                suspensionCount: 0, deviceSleepCount: 0, lastSuspensionGapSeconds: nil,
                 learnedNAT64Prefixes: []
             )
-            let ctx = ControlContext(snapshot: snap, instanceID: "i", token: nil, pingSequence: 1, uptimeNanos: 1)
+            let ctx = ControlContext(snapshot: snap, instanceID: "i", pingSequence: 1, uptimeNanos: 1)
             guard case .complete(let head) = HTTPHeadParser.parse(Array(request.utf8)) else {
                 Issue.record("head did not parse")
                 return Data()

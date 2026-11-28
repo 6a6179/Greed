@@ -108,12 +108,14 @@ public struct SystemRouterSource: CandidateSource {
 }
 
 /// (2) Addresses the phone listed for itself over USB, matched to the Mac interface that is on the same subnet.
+/// Addresses on the phone's own Wi-Fi interface are left out: the phone refuses peers that come in over its joined Wi-Fi,
+/// so dialling one only makes it count refusals. (The bypass check still sees them all; only the dials are filtered.)
 public struct UsbLearnedCandidateSource: CandidateSource {
-    public var addresses: [PairAddress]
+    public var addresses: [PhoneAddress]
     public var table: any MacInterfaceTable
     public var port: UInt16
 
-    public init(addresses: [PairAddress], table: any MacInterfaceTable = SystemInterfaceTable(), port: UInt16 = Wire.phoneProxyPort) {
+    public init(addresses: [PhoneAddress], table: any MacInterfaceTable = SystemInterfaceTable(), port: UInt16 = Wire.phoneProxyPort) {
         self.addresses = addresses
         self.table = table
         self.port = port
@@ -122,7 +124,7 @@ public struct UsbLearnedCandidateSource: CandidateSource {
     public func candidates() async -> [LinkCandidate] {
         let interfaces = table.interfaces()
         var out: [LinkCandidate] = []
-        for entry in addresses {
+        for entry in addresses where entry.interface != Wire.joinedWifiInterface {
             let text = InterfaceRules.strippedZone(entry.address)
             guard let address = IPAddress(string: text) else { continue }
             if case .v6(let v6) = address, AddressClass.classify(v6) == .linkLocal {
@@ -207,7 +209,7 @@ public struct LanDiscovery: Sendable {
 
     /// The contract's order: default routers, then addresses learned over USB, then manual entries.
     public static func standard(
-        store: any DynamicStoring, usbAddresses: [PairAddress], manual: [String], table: any MacInterfaceTable = SystemInterfaceTable(),
+        store: any DynamicStoring, usbAddresses: [PhoneAddress], manual: [String], table: any MacInterfaceTable = SystemInterfaceTable(),
         allowLoopback: Bool = false
     ) -> LanDiscovery {
         LanDiscovery(

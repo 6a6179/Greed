@@ -6,14 +6,12 @@ import GreedSupport
 public struct ControlContext: Sendable {
     public var snapshot: EngineSnapshot
     public var instanceID: String
-    public var token: AuthToken?
     public var pingSequence: UInt64
     public var uptimeNanos: UInt64
 
-    public init(snapshot: EngineSnapshot, instanceID: String, token: AuthToken?, pingSequence: UInt64, uptimeNanos: UInt64) {
+    public init(snapshot: EngineSnapshot, instanceID: String, pingSequence: UInt64, uptimeNanos: UInt64) {
         self.snapshot = snapshot
         self.instanceID = instanceID
-        self.token = token
         self.pingSequence = pingSequence
         self.uptimeNanos = uptimeNanos
     }
@@ -141,16 +139,6 @@ public struct ControlRouter: Sendable {
                 body: provider.exportLog()
             ))
 
-        case .pair:
-            guard let token = context.token else {
-                reply(Self.error(503, "no token", detail: "LAN authentication has no token configured"))
-                return
-            }
-            reply(Self.json(PairResponse(
-                instanceID: context.instanceID, port: snap.listener.port ?? 0, token: token.base64URL,
-                addresses: Self.lanAddresses()
-            )))
-
         case .time:
             // Suspending first, so the continuous reading is never behind it, even on a device that has not slept.
             let suspending = MonotonicClock.suspendingNanoseconds()
@@ -159,21 +147,6 @@ public struct ControlRouter: Sendable {
                 continuousNanos: continuous, suspendingNanos: suspending, wallClock: ISO8601DateFormatter().string(from: Date())
             )))
         }
-    }
-
-    /// Addresses a LAN client could dial: up, non-loopback interfaces carrying addresses a peer would be admitted from.
-    static func lanAddresses() -> [PairAddress] {
-        var out: [PairAddress] = []
-        for iface in InterfaceInventory.snapshot() where iface.isUp && iface.functionalType != .loopback {
-            for a in iface.addresses {
-                guard PeerAdmission.classify(a.address) == .lan else { continue }
-                switch a.address {
-                case .v4(let v4): out.append(PairAddress(interface: iface.name, family: "ipv4", address: v4.description))
-                case .v6(let v6): out.append(PairAddress(interface: iface.name, family: "ipv6", address: "\(v6)%\(iface.name)"))
-                }
-            }
-        }
-        return out
     }
 
     static func json<T: Encodable>(_ value: T, status: Int = 200) -> [UInt8] {

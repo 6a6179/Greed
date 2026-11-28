@@ -10,7 +10,7 @@
 
 Your Mac's traffic, re-originated by your iPhone over its own cellular data. No Personal Hotspot needed.
 
-Greed is two apps: a proxy that runs on the iPhone, and a menu bar app on the Mac that forwards traffic to it over USB (or Wi-Fi as a fallback). The phone opens every connection itself.
+Greed is two apps: a proxy that runs on the iPhone, and a menu bar app on the Mac that forwards traffic to it over USB (or the phone's hotspot as a fallback). The phone opens every connection itself.
 
 <p align="center">
   <img src="docs/images/phone-off.png" alt="iPhone app showing Off and a green Start button" width="220">
@@ -22,12 +22,12 @@ Greed is two apps: a proxy that runs on the iPhone, and a menu bar app on the Ma
 <p align="center">
   <img src="docs/images/mac-menu.png" alt="Mac menu bar popover: On, LAN, a switch, a bypass warning, Direct, System and Tunnel mode buttons with Tunnel selected, and a rate line" width="280">
 </p>
-<p align="center"><sub>The Mac menu bar popover on a real Mac, with Tunnel selected. This capture is on the LAN link, with the Mac on the phone's hotspot. The orange line means traffic skipped Greed on that hotspot, which counts as tethering.</sub></p>
+<p align="center"><sub>The Mac menu bar popover on a real Mac, with Tunnel selected. This capture is on the hotspot link, with the Mac on the phone's hotspot. It was taken before 1.1, so it reads "LAN" where 1.1 reads "Hotspot". The orange line means traffic skipped Greed on that hotspot, which counts as tethering.</sub></p>
 
 ```mermaid
 flowchart LR
   A[Mac apps] --> B["Mac app<br/>127.0.0.1:47080"]
-  B -->|"USB, or LAN fallback"| C["iPhone app<br/>port 41080"]
+  B -->|"USB, or hotspot fallback"| C["iPhone app<br/>port 41080"]
   C -->|cellular| D[Internet]
 ```
 
@@ -128,11 +128,11 @@ Short version: it works on one real iPhone and Mac, but coverage is thin.
 | Plain HTTP, USB | 92 to 97 Mbit/s |
 | HTTPS, USB | about 82 Mbit/s |
 | Hotspot on, USB | 77 Mbit/s plain HTTP, 70 HTTPS, while a direct hotspot download got almost nothing |
-| Full tunnel over the LAN link (Mac on the phone's hotspot), plain `curl` | 44.9 Mbit/s down (10 s average). Upload 4.5 Mbit/s through the tunnel, 5.6 straight into the proxy port |
+| Full tunnel over the hotspot link (Mac on the phone's hotspot, measured on 1.0), plain `curl` | 44.9 Mbit/s down (10 s average). Upload 4.5 Mbit/s through the tunnel, 5.6 straight into the proxy port |
 
 The one throttle seen: plain HTTP with a desktop Safari User-Agent, 0.56 to 0.57 Mbit/s on two hosts (HTTPS with the same User-Agent: about 82). Runs were single and shortened, with no phone-direct baseline.
 
-- **Checked on real hardware:** the above, plus the helper installing, the LAN fallback over a hotspot, and System proxy going on for 8 network services and being restored.
+- **Checked on real hardware:** the above, plus the helper installing, the hotspot fallback (as it was in 1.0, with a token), and System proxy going on for 8 network services and being restored.
 - **Not checked:** billing and metering, which keep-alive layer survives a locked phone, overnight runs, the phone on Wi-Fi instead of cellular, System proxy as a full test, the `kill -9` cases and most other root-helper failure cases, and the output of `inspect-signed-ipa.sh` on a real re-signed IPA. One first Full tunnel start failed and the cause was not found.
 - **Burst:** on a newer phone build, 120 connections opened at once were all served once the Mac paced its dials.
 - **Helper scripts:** the recovery commands (`greed-restore.sh`, `uninstall-helper.sh`, `greedctl helper restore`) have not been run on real hardware, and the "Fresh rollback" test is not done. The helper has been installed once and updated once, in place, with the tunnel up. Read the dry run first.
@@ -155,25 +155,29 @@ If a signer strips a background mode, the phone shows a warning such as "Backgro
 </details>
 
 <details>
-<summary>How the Mac picks USB or LAN</summary>
+<summary>How the Mac picks USB or the hotspot</summary>
 
-USB wins whenever a device is selected. The LAN is used only when USB is absent or silent (a locked phone, for example), LAN fallback is on in the `···` menu (the default), and the phone has been paired over USB at least once. On the phone, tap the ellipsis button (top right), then Security, and set LAN access to Token or Open. Token is the sane choice. Open lets anyone on the network use your data and turns itself off after one hour.
+USB wins whenever a device is selected. The hotspot is used only when USB is absent or silent (a locked phone, for example) and Hotspot fallback is on in the `···` menu (the default). There is no pairing. On the phone, tap the ellipsis button (top right), then Security, and turn on Hotspot access. It is off until you do, and it stays where you leave it.
 
-The LAN leg authenticates with a token but does not encrypt traffic, and the Mac does not verify the phone. Use it only on a network you trust. Wi-Fi client isolation on a router can make the phone unreachable. Rotating the token on the phone needs a new pairing over USB.
+The Mac tries its default routers and the addresses the phone listed for itself over the cable (`greedctl lan probe --manual` adds more). On the phone's own hotspot the phone is the default router. Nothing in 1.1 has been run on a real phone; the hotspot link was run on real hardware only as it was in 1.0.
+
+With Hotspot access on, any device on the phone's hotspot can use the phone's data and read unencrypted traffic: there is no token, no password and no encryption on this leg, and the Mac does not check what answers as the phone: with no cable and Hotspot fallback on, it asks the default router of whatever network it is on, as a paired 1.0 Mac did, and that router is already on the path of all the Mac's traffic. The phone is meant to refuse a device that reaches it over a Wi-Fi network the phone has joined, so it is not an open proxy on someone else's network. It refuses when it can tell: the device's link-local scope is the phone's Wi-Fi, or its address is in the Wi-Fi's subnet, or the connection's path names only the Wi-Fi. A device that is on-link on another interface (the hotspot) is never refused by that last guess, and when the phone cannot tell it lets the device in. That refusal has not been checked on a real phone. No address range is built in on either side, because on some carriers a Mac on the hotspot reaches the phone only at its IPv6 link-local address. A device on the hotspot shares the phone's connection limits with the cable, so one can crowd it out. Turn Hotspot access off when you are not using it.
+
+Over the hotspot the Mac can read the phone's ping, status and time and nothing more. Logs, the export, the config, marks, the survey and the self-test answer only over the cable. Both apps must be 1.1 for the hotspot link. The cable works between any two versions.
 
 </details>
 
 <details>
 <summary>What the phone refuses</summary>
 
-"Block local targets" is on by default. The phone refuses loopback, private ranges, link-local, `localhost`, `*.local` and the tunnel's fake range `198.18.0.0/15`. Turning it off asks for confirmation. The phone also caps total sessions, handshakes in progress and unauthenticated LAN peers. The Mac paces its dials to stay under the last one. If the phone is at a limit, the popover says "iPhone at its connection limit."
+"Block local targets" is on by default. The phone refuses loopback, private ranges, link-local, `localhost`, `*.local` and the tunnel's fake range `198.18.0.0/15`. Turning it off asks for confirmation. The phone also caps total sessions and handshakes in progress, and a device on the hotspot gets the same limits as the cable. The Mac paces its dials to stay under the handshake cap. If the phone is at a limit, the popover says "iPhone at its connection limit."
 
 </details>
 
 <details>
 <summary>Mac diagnostics window</summary>
 
-Open it from the `···` menu, Diagnostics. It shows the listener, session counts, traffic totals and the current mode. This capture is on the LAN link with Personal Hotspot on.
+Open it from the `···` menu, Diagnostics. It shows the listener, session counts, traffic totals and the current mode. This capture is on the hotspot link with Personal Hotspot on.
 
 <p align="center">
   <img src="docs/images/mac-diagnostics.png" alt="Top of the Greed Diagnostics window showing the forwarder listener on 127.0.0.1:47080, session counts, traffic totals and the mode Full tunnel" width="640">

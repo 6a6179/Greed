@@ -32,7 +32,7 @@ struct PhoneControllerTests {
         )
         let env = PhoneEnvironment(
             launch: LaunchOptions(autostart: autostart, smoke: smoke, labMode: labMode), defaults: defaults,
-            pairingDirectory: dir.url.appendingPathComponent("support"), logDirectory: dir.url.appendingPathComponent("logs"),
+            instanceDirectory: dir.url.appendingPathComponent("support"), logDirectory: dir.url.appendingPathComponent("logs"),
             isSimulator: true, appVersion: "test", gitSHA: "abc123", signing: SigningInfo(bundleID: "test.bundle", backgroundModes: [], profile: nil),
             audit: InfoPlistAudit(backgroundModes: [], hasLocationUsageDescription: false), endpoints: endpoints, port: 0
         )
@@ -92,7 +92,7 @@ struct PhoneControllerTests {
         #expect(c.listener.state == .idle)
     }
 
-    @Test func pairingTokenIsServedToLoopbackAndNeverLogged() async throws {
+    @Test func nothingServesATokenAndTheLogStillScrubsRegisteredSecrets() async throws {
         let rig = try await makeRig()
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
         let c = rig.controller
@@ -101,23 +101,16 @@ struct PhoneControllerTests {
         guard await waitUntil("listener", { c.listener.port != nil && c.listener.state == .ready }) else { return }
         let port = try #require(c.listener.port)
 
-        let pair = await request(port, "GET", "/greed/v1/pair")
-        #expect(pair.status == 200, "body: \(String(decoding: pair.body, as: UTF8.self))")
-        let decoded = try GreedJSON.decode(PairResponse.self, from: pair.body)
-        #expect(decoded.instanceID == c.instanceID)
-        let token = decoded.token
-        #expect(AuthToken(base64URL: token) != nil)
+        #expect(await request(port, "GET", "/greed/v1/pair").status == 404)
+        let status = try GreedJSON.decode(StatusResponse.self, from: await request(port, "GET", "/greed/v1/status").body)
+        #expect(status.instanceID == c.instanceID)
 
-        c.log.info("test", "the token is \(token) honestly", fields: ["t": token])
+        let secret = "sekret-" + UUID().uuidString
+        c.log.redaction = RedactionPolicy(hostnames: c.log.redaction.hostnames, secrets: [secret])
+        c.log.info("test", "the value is \(secret) honestly", fields: ["t": secret])
         let export = String(decoding: Data(try Data(contentsOf: c.makeLogExportFile())), as: UTF8.self)
-        #expect(!export.contains(token))
-        #expect(export.contains("[redacted]") || !export.contains("the token is \(token)"))
-
-        let before = token
-        c.rotateToken()
-        let after = try GreedJSON.decode(PairResponse.self, from: await request(port, "GET", "/greed/v1/pair").body)
-        #expect(after.token != before)
-        #expect(after.instanceID == c.instanceID)
+        #expect(!export.contains(secret))
+        #expect(export.contains("[redacted]"))
         c.stop()
     }
 
@@ -142,7 +135,7 @@ struct PhoneControllerTests {
         let sneaky = #"{"egressPolicy":"systemDefault","ipv4LiteralStrategy":"direct","verifyCellularOnReady":false,"keepalive":{"foregroundHold":false,"stayAwakeWhileCharging":false,"silentAudio":false,"location":false,"audioVariant":"silence"},"lanAccess":"open"}"#
         let second = await request(port, "PUT", "/greed/v1/config", body: Data(sneaky.utf8))
         #expect(second.status == 200)
-        #expect(c.security.lanAccess == .off)
+        #expect(c.security.lanAccess == .off, "a config PUT can never switch Hotspot access on")
 
         c.setLabMode(false)
         let denied = await request(port, "PUT", "/greed/v1/config", body: Data(try GreedJSON.encode(lab)))
@@ -150,17 +143,17 @@ struct PhoneControllerTests {
         c.stop()
     }
 
-    @Test func nonSmokeRunPersistsLabAndSecurityButNeverOpenLan() async throws {
+    @Test func nonSmokeRunPersistsLabAndSecurityIncludingHotspotAccess() async throws {
         let rig = try await makeRig(smoke: false, labMode: false)
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
         let c = rig.controller
         c.updateLab { $0.keepalive = .allOff; $0.ipv4LiteralStrategy = .pref64 }
-        c.updateSecurity { $0.lanAccess = .open }
-        #expect(c.security.lanAccess == .open)
+        c.updateSecurity { $0.lanAccess = .on }
+        #expect(c.security.lanAccess == .on)
         let store = PhoneSettingsStore(defaults: rig.defaults)
         let loaded = store.load(isSimulator: true)
         #expect(loaded.lab.ipv4LiteralStrategy == .pref64)
-        #expect(loaded.security.lanAccess == .off)
+        #expect(loaded.security.lanAccess == .on, "the switch stays where the user put it")
     }
 
     @Test func selftestOverTheAPIReturnsAReportAndFeedsTheExport() async throws {
@@ -252,22 +245,21 @@ struct PhoneControllerTests {
         #expect(!c.hotspotActive, "a sample that was in flight at stop must not put a stale hotspot back")
     }
 
-    @Test func stopSwitchesOpenLanOffAndClearsSampledState() async throws {
+    @Test func stopClearsSampledStateAndLeavesHotspotAccessWhereItWas() async throws {
         let rig = try await makeRig()
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
         let c = rig.controller
         c.start()
         guard await waitUntil("running", { c.isRunning }) else { return }
-        c.updateSecurity { $0.lanAccess = .open }
-        #expect(c.security.lanAccess == .open)
+        c.updateSecurity { $0.lanAccess = .on }
+        #expect(c.security.lanAccess == .on)
         c.stop()
-        #expect(c.security.lanAccess == .off)
-        #expect(c.openLanSecondsRemaining == nil)
+        #expect(c.security.lanAccess == .on)
         #expect(!c.hotspotActive)
         #expect(c.cellular == .unknown)
         guard await waitUntil("idle", { c.listener.state == .idle }) else { return }
 
-        // A second start must come up closed, even though nothing asked for that in between.
+        // A second start comes up with the switch where it was.
         c.start()
         // `listener` can still hold the first run's last event for a moment: stop() sets it to idle at once, and the
         // engine's own events from before the stop are delivered after that. A port read too early is then the old,
@@ -284,17 +276,17 @@ struct PhoneControllerTests {
             if answer == nil { try? await Task.sleep(for: .milliseconds(50)) }
         }
         let status = try #require(answer, "the second start never answered")
-        #expect(try GreedJSON.decode(StatusResponse.self, from: status.body).lanAccess == .off)
+        #expect(try GreedJSON.decode(StatusResponse.self, from: status.body).lanAccess == .on)
         c.stop()
     }
 
-    @Test func openChosenWhileStoppedDoesNotSurviveStart() async throws {
+    @Test func hotspotAccessChosenWhileStoppedIsServedFromTheFirstStart() async throws {
         let rig = try await makeRig()
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
         let c = rig.controller
-        c.updateSecurity { $0.lanAccess = .open }
+        c.updateSecurity { $0.lanAccess = .on }
         c.start()
-        #expect(c.security.lanAccess == .off)
+        #expect(c.security.lanAccess == .on)
         guard await waitUntil("running", { c.isRunning }) else { return }
         c.stop()
     }

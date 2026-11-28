@@ -11,9 +11,7 @@ extension LinkTests {
         private let other = LinkCandidate(host: "198.51.100.7", interface: "en0", origin: .defaultRouter)
 
         private func state() throws -> LanState {
-            var options = LanOptions()
-            options.store = PairingStore(directory: try temporaryDirectory("lan"))
-            return LanState(options: options)
+            LanState(options: LanOptions())
         }
 
         /// The phone answers at `candidate`, as a cycle that found it would record.
@@ -48,7 +46,7 @@ extension LinkTests {
             again.port = 41081
             let outcome = miss(lan, [other, again])
             #expect(isFailed(outcome))
-            #expect(outcome.detail?.hasPrefix("LAN link lost") == true)
+            #expect(outcome.detail?.hasPrefix("Hotspot link lost") == true)
         }
 
         @Test func noCandidatesAtAllIsOffTheNetwork() throws {
@@ -56,7 +54,7 @@ extension LinkTests {
             work(lan, worked)
             let outcome = miss(lan, [])
             #expect(isOffNetwork(outcome))
-            #expect(outcome.detail?.contains("no LAN candidates") == true)
+            #expect(outcome.detail?.contains("no hotspot candidates") == true)
         }
 
         @Test func onlyAnotherAddressIsOffTheNetwork() throws {
@@ -90,12 +88,12 @@ extension LinkTests {
             #expect(isFailed(miss(lan, [other])))
         }
 
-        @Test func aPhoneThatAnswersAsAnotherAtTheAddressIsStillOnItsNetwork() throws {
+        @Test func aPhoneThatHangsUpAtTheAddressIsStillOnItsNetwork() throws {
             let lan = try state()
             work(lan, worked)
-            // A stale pairing gives this answer from the right phone, so it is not "off the network".
-            let stranger = LanProbeResult(candidate: worked, outcome: .wrongPhone(expected: "a", found: "b"), milliseconds: 0)
-            #expect(isFailed(miss(lan, [worked], failures: [stranger])))
+            // A phone that hangs up on the address is on its network all the same, so it is not "off the network".
+            let refused = LanProbeResult(candidate: worked, outcome: .rejected("test"), milliseconds: 0)
+            #expect(isFailed(miss(lan, [worked], failures: [refused])))
         }
 
         @Test func aManualEntryNeverShowsThePhonesNetworkIsHere() throws {
@@ -126,11 +124,11 @@ extension LinkTests {
             #expect(isOffNetwork(miss(lan, [])))
         }
 
-        @Test func anotherPhonePairedLaterForgetsTheOldAddress() throws {
+        @Test func anotherPhoneOnTheCableLaterForgetsTheOldAddress() throws {
             let lan = try state()
-            lan.noteFetched(PairRecord(instanceID: "one", token: "t", port: 41080, addresses: []))
+            lan.noteUsbStatus(sampleStatus(instanceID: "one"))
             work(lan, worked)
-            lan.noteFetched(PairRecord(instanceID: "two", token: "t", port: 41080, addresses: []))
+            lan.noteUsbStatus(sampleStatus(instanceID: "two"))
             #expect(lan.lastWorked == nil)
             // An unknown address falls back to the plain text, not to "off the network".
             #expect(isFailed(miss(lan, [other])))

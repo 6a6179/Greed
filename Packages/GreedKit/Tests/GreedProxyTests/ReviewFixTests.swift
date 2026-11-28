@@ -12,37 +12,35 @@ extension ProxyTests {
     @Suite struct ReviewFixes {
         private static let lanPeer = GreedProtocol.IPAddress(string: "192.168.1.50")!
 
-        private func lanTunnel(_ h: Harness, token: AuthToken, origin: LocalOrigin) async throws -> RawClient {
+        private func lanTunnel(_ h: Harness, origin: LocalOrigin) async throws -> RawClient {
             let c = try await RawClient.connect(port: h.port)
-            let (challenge, _) = await c.receive(exactly: Wire.Auth.magic.count + Wire.Auth.nonceLength)
-            try await c.send(LANAuth.response(token: token, nonce: Array(challenge.dropFirst(5)), instanceID: "inst-1") + [5, 1, 0])
+            try await c.send([5, 1, 0])
             _ = await c.receive(exactly: 2)
             try await c.send(socks5Request(.ipv4([127, 0, 0, 1]), port: origin.port))
             #expect(Array(await c.receive(exactly: 10).0.prefix(2)) == [5, 0])
             return c
         }
 
-        @Test func rotatingTheTokenClosesLanSessionsButNotLoopbackOnes() async throws {
+        @Test func aNewInstanceIDClosesLanSessionsButNotLoopbackOnes() async throws {
             let origin = try await LocalOrigin.start(.echo)
             defer { origin.stop() }
-            let token = AuthToken.generate()
             var sec = SecurityConfig.simulatorDefault
-            sec.lanAccess = .authenticated
+            sec.lanAccess = .on
             let lan = PeerSwitch()
-            let h = try await makeHarness(security: sec, exempt: [origin.port], peer: { lan.apply($0) }, token: token, instanceID: "inst-1")
+            let h = try await makeHarness(security: sec, exempt: [origin.port], peer: { lan.apply($0) }, instanceID: "inst-1")
             defer { Task { await h.stop() } }
 
             lan.value = true
-            let lanClient = try await lanTunnel(h, token: token, origin: origin)
+            let lanClient = try await lanTunnel(h, origin: origin)
             lan.value = false
             let usb = try await socks5Tunnel(proxy: h.port, .ipv4([127, 0, 0, 1]), port: origin.port)
             try await lanClient.send("a")
             #expect(String(decoding: await lanClient.receive(exactly: 1).0, as: UTF8.self) == "a")
 
             await h.engine.update(ProxyConfiguration(
-                port: h.port, lab: .simulatorDefault, security: sec, instanceID: "inst-1", token: .generate(), limits: .fast
+                port: h.port, lab: .simulatorDefault, security: sec, instanceID: "inst-2", limits: .fast
             ))
-            #expect(await lanClient.readAll(timeout: 5).end != .timeout, "the LAN session authenticated with the old token must be cut")
+            #expect(await lanClient.readAll(timeout: 5).end != .timeout, "a session admitted for another phone identity must be cut")
             try await usb.send("b")
             #expect(String(decoding: await usb.receive(exactly: 1).0, as: UTF8.self) == "b")
             lanClient.close()

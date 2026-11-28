@@ -11,7 +11,7 @@ public struct LinkConfiguration: Sendable {
     /// The UDID remembered from an earlier choice. With none, the only attached USB device is used.
     public var preferredUDID: String?
     public var healthyInterval: Double
-    /// Delays between probes while the phone is not answering, then the last one repeats. A paired phone that has not yet
+    /// Delays between probes while the phone is not answering, then the last one repeats. A phone that has not yet
     /// been found on the LAN is also retried on these, once per entry; after that the idle interval applies until a
     /// signal (a plug, an unplug, a wake, a requested probe) or a phone that answers gives the same tries again.
     public var unhealthyBackoff: [Double]
@@ -19,7 +19,7 @@ public struct LinkConfiguration: Sendable {
     public var idleInterval: Double
     public var silenceDeadline: Double
     public var probeDeadline: Double
-    /// LAN fallback and leak visibility. Off by default, so the USB behaviour is unchanged until the app asks.
+    /// Hotspot fallback and leak visibility. Off by default, so the USB behaviour is unchanged until the app asks.
     public var lan: LanOptions
     /// While a USB device is attached but silent and the LAN carries the traffic, how long to go between USB probes
     /// (a plug-in, an unplug or a wake probes at once).
@@ -69,10 +69,10 @@ public struct LinkConfiguration: Sendable {
     static let firstEventWait: Double = 2
 
     /// The longest the first probe pass can run before it decides: the wait for the first event, a USB probe, and (with
-    /// LAN access on) a LAN cycle that tries the active address and then every candidate, plus a margin. Clients are held
+    /// hotspot fallback on) a LAN cycle that tries the active address and then every candidate, plus a margin. Clients are held
     /// that long, so none is dialled over a route that has not proven itself.
     var firstDecisionBound: Double {
-        let lanCycle = lan.enabled ? 2 * (lan.connectTimeout + lan.authDeadline) : 0
+        let lanCycle = lan.enabled ? 2 * (lan.connectTimeout + lan.requestDeadline) : 0
         return Self.firstEventWait + probeDeadline + lanCycle + 5
     }
 }
@@ -101,7 +101,7 @@ public struct LinkSnapshot: Sendable, Equatable, Codable {
     public var forwarder: LinkForwarder.Snapshot
     public var lastProbeAt: Date?
     public var lastProbeMilliseconds: Double?
-    /// Which link carries traffic now: USB when a device is attached, else the LAN when paired and answering.
+    /// Which link carries traffic now: USB when a device is attached, else the LAN when the phone answers there.
     public var link = LinkKind.none
     public var lan = LanStatus.disabled
     /// Hotspot and bypass warnings, computed from the phone's last status and the interface counters.
@@ -354,7 +354,7 @@ public actor LinkSupervisor {
             if Task.isCancelled { break }
             let device = selectedDevice()
             var outcome = ProbeOutcome.noDevice
-            // This pass was a LAN miss with a pairing before the LAN ever worked, so the phone may only be slow to appear.
+            // This pass was a LAN miss before the LAN ever worked, so the phone may only be slow to appear.
             var firstLanMiss = false
             var source: String?
             // The device `outcome` was read from, nil when it came from the LAN or there is none.
@@ -373,7 +373,7 @@ public actor LinkSupervisor {
                         dialTarget.value = .usb(device.deviceID)
                         linkKind = .usb
                     }
-                    // Clients held at startup stay held through the probe: the route is not known until it and any LAN fallback answer.
+                    // Clients held at startup stay held through the probe: the route is not known until it and any hotspot fallback answer.
                     let probe = PhoneProbe(
                         dialer: .usbmux(client: configuration.usbmux, deviceID: device.deviceID, port: configuration.phonePort),
                         silenceDeadline: configuration.silenceDeadline, deadline: configuration.probeDeadline
@@ -390,7 +390,7 @@ public actor LinkSupervisor {
                     usbFailure = usbOutcome.isSuccess ? nil : (device.deviceID, usbOutcome, .now)
                 }
                 // A cable that is attached but silent (a locked phone may pass nothing) must not hide a LAN link that works.
-                if !usbOutcome.isSuccess, let lanState, configuration.lan.enabled, lanState.hasPairing() {
+                if !usbOutcome.isSuccess, let lanState, configuration.lan.enabled {
                     // Nil means the device changed while the LAN was probed; the loop starts over.
                     guard let found = await lanCycle(lanState, fallbackFor: device.deviceID) else { continue }
                     if Task.isCancelled { break }
@@ -418,7 +418,7 @@ public actor LinkSupervisor {
                 source = Self.lanSource
                 if Task.isCancelled { break }
                 outcome = found
-                if case .noDevice = found, lanState.pairing != nil, !lanState.everActive { firstLanMiss = true }
+                if case .noDevice = found, !lanState.everActive { firstLanMiss = true }
                 if !found.isSuccess, !lanMissIsHeld(found) {
                     dialTarget.value = .none
                     linkKind = .none
@@ -440,7 +440,10 @@ public actor LinkSupervisor {
             forwarder.setFastReject(!tracker.state.phoneIsServing)
             decided = true
             lanState?.notePhone(tracker.status)
-            if let usbDevice, case .status(let status) = outcome, let lanState { await refreshPairing(lanState, device: usbDevice, status: status) }
+            if let usbDevice, case .status(let status) = outcome, let lanState {
+                lanState.noteUsbStatus(status)
+                await refreshAddresses(lanState, device: usbDevice, status: status)
+            }
             await sampleLeak()
             publish()
 
@@ -499,17 +502,11 @@ public actor LinkSupervisor {
         return lanTracker.state.phoneIsServing
     }
 
-    /// Looks for the paired phone on the LAN. Returns what the probe loop records. With `fallbackFor` set, that USB device
+    /// Looks for the phone on the LAN. Returns what the probe loop records. With `fallbackFor` set, that USB device
     /// is attached but did not answer. The caller decides what a miss does to the route and the link kind.
     private func lanCycle(_ lan: LanState, fallbackFor deviceID: Int? = nil) async -> ProbeOutcome? {
-        lan.loadPairing()
-        guard let pairing = lan.pairing else {
-            lan.noteNotPaired()
-            phoneAtLimit = false
-            return .noDevice
-        }
         let started = ContinuousClock.now
-        let result = await LanCycle.run(LanCycleInput(pairing: pairing, active: lan.active, options: configuration.lan))
+        let result = await LanCycle.run(LanCycleInput(phoneAddresses: lan.phoneAddresses, port: lan.port, active: lan.active, options: configuration.lan))
         // stop() landed during the cycle: its reset state must not be overwritten.
         if Task.isCancelled { return nil }
         let elapsed = started.duration(to: .now)
@@ -523,15 +520,14 @@ public actor LinkSupervisor {
             guard usbAvailability() == .absent else { return nil }
         }
         lan.noteCycle(result)
-        let choice = LinkSelector.choose(usb: .absent, lanEnabled: true, paired: true, usableCandidate: result.chosen?.candidate)
-        guard choice.kind == .lan, let chosen = result.chosen, case .authenticated(let status) = chosen.outcome else {
-            // A phone that answered "too many connections" after the challenge is the paired phone, serving and only full: that
+        let choice = LinkSelector.choose(usb: .absent, lanEnabled: true, usableCandidate: result.chosen?.candidate)
+        guard choice.kind == .lan, let chosen = result.chosen, case .answered(let status) = chosen.outcome else {
+            // A phone that answered "too many connections" is serving and only full: that
             // is no missed check, and it brings the route back even when the link had been given up.
             if let full = result.failures.first(where: { $0.outcome == .atCapacity }) {
                 lan.noteAtCapacity(full.candidate)
                 dialTarget.value = .lan(.lan(
-                    candidate: full.candidate, pairing: pairing, resolver: configuration.lan.resolver,
-                    connectTimeout: configuration.lan.connectTimeout, authDeadline: configuration.lan.authDeadline
+                    candidate: full.candidate, resolver: configuration.lan.resolver, connectTimeout: configuration.lan.connectTimeout
                 ))
                 linkKind = .lan
                 phoneAtLimit = true
@@ -543,31 +539,26 @@ public actor LinkSupervisor {
         }
         phoneAtLimit = false
         dialTarget.value = .lan(.lan(
-            candidate: chosen.candidate, pairing: pairing, resolver: configuration.lan.resolver,
-            connectTimeout: configuration.lan.connectTimeout, authDeadline: configuration.lan.authDeadline
+            candidate: chosen.candidate, resolver: configuration.lan.resolver, connectTimeout: configuration.lan.connectTimeout
         ))
         linkKind = .lan
         return .status(status)
     }
 
-    /// Over USB, keeps the stored token and the phone's own addresses fresh (the addresses are how the LAN leg and the
-    /// hotspot bypass counter learn which Mac interface faces the phone).
-    private func refreshPairing(_ lan: LanState, device: UsbmuxDevice, status: StatusResponse) async {
+    /// Over USB, keeps the phone's own addresses fresh (the addresses are how the LAN leg and the hotspot bypass counter
+    /// learn which Mac interface faces the phone).
+    private func refreshAddresses(_ lan: LanState, device: UsbmuxDevice, status: StatusResponse) async {
         let now = configuration.lan.clock()
         guard lan.needsRefresh(now: now, status: status) else { return }
         lan.noteRefreshAttempt(now: now)
         let dialer = PhoneDialer.usbmux(client: configuration.usbmux, deviceID: device.deviceID, port: configuration.phonePort)
         do {
-            if configuration.lan.enabled {
-                lan.noteFetched(try await Pairing.fetchAndStore(over: dialer, into: configuration.lan.store))
-            } else {
-                let survey = try await PhoneClient(dialer: dialer, deadline: 5).survey()
-                lan.noteSurvey(survey.interfaces.flatMap { entry in
-                    entry.addresses.map { PairAddress(interface: entry.name, family: $0.contains(":") ? "ipv6" : "ipv4", address: String($0.split(separator: "/")[0])) }
-                })
-            }
+            let survey = try await PhoneClient(dialer: dialer, deadline: 5).survey()
+            lan.noteSurvey(survey.interfaces.flatMap { entry in
+                entry.addresses.map { PhoneAddress(interface: entry.name, family: $0.contains(":") ? "ipv6" : "ipv4", address: String($0.split(separator: "/")[0])) }
+            }, instanceID: status.instanceID)
         } catch {
-            lan.noteError("could not read the pairing over USB: \(error)")
+            lan.noteError("could not read the phone's addresses over USB: \(error)")
         }
     }
 

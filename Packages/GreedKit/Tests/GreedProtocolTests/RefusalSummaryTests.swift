@@ -6,7 +6,7 @@ struct RefusalSummaryTests {
     @Test func linesAreOrderedByCountThenNameAndWorded() {
         let counts = SessionCounts(
             active: 0, total: 50, refused: 14,
-            refusedByReason: ["handshakeTimeout": 5, "targetGuard": 5, "lanAuthFailed": 1, "overCapacity": 3, "newerReason": 0],
+            refusedByReason: ["handshakeTimeout": 5, "targetGuard": 5, "joinedWifi": 1, "overCapacity": 3, "newerReason": 0],
             guardRefusedByClass: ["privateUse": 1, "benchmarking": 4]
         )
         let lines = RefusalSummary.lines(counts)
@@ -15,11 +15,11 @@ struct RefusalSummaryTests {
         #expect(lines[1].text == "blocked destination")
         #expect(lines[1].detail == ["198.18.0.0/15 (the Mac tunnel's fake addresses) 4", "private network 1"])
         #expect(lines[2].rendered == "too many at once 3")
-        #expect(lines[3].text == "wrong LAN token")
+        #expect(lines[3].text == "on the same Wi-Fi, not the hotspot")
     }
 
     @Test func everyReasonAndClassHasPlainWording() {
-        for key in ["nonLocalPeer", "lanAccessOff", "spoofedLoopback", "overCapacity", "lanAuthFailed", "lanAuthTimeout", "handshakeTimeout", "handshakeRejected", "targetGuard"] {
+        for key in ["nonLocalPeer", "lanAccessOff", "spoofedLoopback", "overCapacity", "joinedWifi", "handshakeTimeout", "handshakeRejected", "targetGuard"] {
             #expect(RefusalSummary.reasonWording(key) != key, "\(key)")
         }
         for cls in AddressClass.allCases where cls.isRefusedAsTarget {

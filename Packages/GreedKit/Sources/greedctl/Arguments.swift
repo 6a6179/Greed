@@ -12,7 +12,7 @@ struct Arguments {
         "count", "connections", "bytes", "bulk-seconds", "interval", "out", "min-ok", "timeout", "targets", "lab", "cellular",
         "connect-delay", "drop-after", "connect-result", "duration", "phone-mbps", "strategies", "user-agent", "egress", "ipv4-literal", "bulk-url", "min-mbps", "concurrency",
         "phone-bytes", "phone-seconds",
-        "helper-socket", "socks-port", "bypass", "manual", "store-dir", "save", "check", "cycle", "settle",
+        "helper-socket", "socks-port", "bypass", "manual", "save", "check", "cycle", "settle",
     ]
 
     struct UsageError: Error, CustomStringConvertible {

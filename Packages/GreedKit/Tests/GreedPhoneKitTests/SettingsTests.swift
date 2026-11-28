@@ -25,29 +25,39 @@ struct SettingsTests {
         lab.ipv4LiteralStrategy = .pref64
         lab.keepalive.audioVariant = .lowNoise
         lab.keepalive.location = false
-        let security = SecurityConfig(bindStrategy: .wildcard, lanAccess: .authenticated, targetGuardEnabled: false)
+        let security = SecurityConfig(bindStrategy: .wildcard, lanAccess: .on, targetGuardEnabled: false)
         store.save(PhoneSettings(lab: lab, security: security))
         #expect(store.load(isSimulator: false) == PhoneSettings(lab: lab, security: security))
     }
 
-    @Test func openLanAccessIsNeverStored() throws {
+    @Test func hotspotAccessIsStoredAsOpenAndComesBackOn() throws {
         let (defaults, name) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
         let store = PhoneSettingsStore(defaults: defaults)
-        store.saveSecurity(SecurityConfig(bindStrategy: .wildcard, lanAccess: .open, targetGuardEnabled: true))
+        store.saveSecurity(SecurityConfig(bindStrategy: .wildcard, lanAccess: .on, targetGuardEnabled: true))
         let raw = try #require(defaults.data(forKey: PhoneSettingsStore.securityKey))
-        #expect(try JSONDecoder().decode(SecurityConfig.self, from: raw).lanAccess == .off)
-        #expect(store.load(isSimulator: false).security.lanAccess == .off)
+        #expect(String(decoding: raw, as: UTF8.self).contains(#""lanAccess":"open""#), "an older Mac and older phone builds read this")
+        #expect(store.load(isSimulator: false).security.lanAccess == .on)
     }
 
-    @Test func openLanAccessWrittenBehindOurBackIsDroppedOnLoad() throws {
+    @Test func aStoredAuthenticatedBecomesOnWithoutResettingAnythingElse() throws {
         let (defaults, name) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
-        let planted = SecurityConfig(bindStrategy: .wildcardNoCellular, lanAccess: .open, targetGuardEnabled: true)
-        defaults.set(try JSONEncoder().encode(planted), forKey: PhoneSettingsStore.securityKey)
+        let old = #"{"bindStrategy":"wildcard","lanAccess":"authenticated","targetGuardEnabled":false}"#
+        defaults.set(Data(old.utf8), forKey: PhoneSettingsStore.securityKey)
         let loaded = PhoneSettingsStore(defaults: defaults).load(isSimulator: false)
-        #expect(loaded.security.lanAccess == .off)
-        #expect(loaded.security.targetGuardEnabled)
+        #expect(loaded.security == SecurityConfig(bindStrategy: .wildcard, lanAccess: .on, targetGuardEnabled: false))
+    }
+
+    @Test func aStoredOpenOrAnythingElseKeepsTheOtherSettings() throws {
+        for (spelling, expected) in [("open", LanAccess.on), ("off", .off), ("surprise", .off)] {
+            let (defaults, name) = makeDefaults()
+            defer { defaults.removePersistentDomain(forName: name) }
+            let json = #"{"bindStrategy":"wildcard","lanAccess":"\#(spelling)","targetGuardEnabled":false}"#
+            defaults.set(Data(json.utf8), forKey: PhoneSettingsStore.securityKey)
+            let loaded = PhoneSettingsStore(defaults: defaults).load(isSimulator: false).security
+            #expect(loaded == SecurityConfig(bindStrategy: .wildcard, lanAccess: expected, targetGuardEnabled: false), "\(spelling)")
+        }
     }
 
     @Test func undecodableValuesFallBackToDefaults() {
