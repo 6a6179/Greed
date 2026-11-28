@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 source scripts/lib.sh
 require xcodegen xcodebuild xcrun curl python3 shasum lsof
 
-BUNDLE_ID=app.greed.ios
+BUNDLE_ID=id.shen.greed
 PORT=41080
 API="http://127.0.0.1:$PORT/greed/v1"
 WORK="build/smoke"

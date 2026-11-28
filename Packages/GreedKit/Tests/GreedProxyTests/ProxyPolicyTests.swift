@@ -428,7 +428,9 @@ extension ProxyTests {
         }
 
         @Test func lanPeersAreRefusedWhenLanAccessIsOff() async throws {
-            let h = try await makeHarness(peer: { _ in Self.lanPeer })
+            var sec = SecurityConfig.simulatorDefault
+            sec.lanAccess = .off
+            let h = try await makeHarness(security: sec, peer: { _ in Self.lanPeer })
             defer { Task { await h.stop() } }
             let c = try await RawClient.connect(port: h.port)
             defer { c.close() }

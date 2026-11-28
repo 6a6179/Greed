@@ -18,8 +18,9 @@ public struct PhoneSettings: Equatable, Sendable {
             : PhoneSettings(lab: .deviceDefault, security: .deviceDefault)
     }
 
-    /// Smoke runs touch no stored state and never reach beyond loopback. The target guard is off because it refuses
-    /// loopback targets, and a loopback origin is the only hermetic one a simulator test has.
+    /// Smoke runs touch no stored state and never reach beyond loopback: the simulator bind is loopback-only, whatever
+    /// the Hotspot access switch says. The target guard is off because it refuses loopback targets, and a loopback
+    /// origin is the only hermetic one a simulator test has.
     public static var smoke: PhoneSettings {
         var settings = defaults(isSimulator: true)
         settings.security.targetGuardEnabled = false

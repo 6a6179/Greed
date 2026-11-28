@@ -182,7 +182,7 @@ public struct SecurityConfig: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey { case bindStrategy, lanAccess, targetGuardEnabled }
 
-    /// A missing or unreadable `lanAccess` means off; it never costs the other two settings.
+    /// A stored record with a missing or unreadable `lanAccess` reads as off (a fresh install gets the defaults below, which are on); it never costs the other two settings.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         bindStrategy = try c.decode(BindStrategy.self, forKey: .bindStrategy)
@@ -190,8 +190,8 @@ public struct SecurityConfig: Codable, Sendable, Equatable {
         targetGuardEnabled = try c.decode(Bool.self, forKey: .targetGuardEnabled)
     }
 
-    public static let deviceDefault = SecurityConfig(bindStrategy: .wildcardNoCellular, lanAccess: .off, targetGuardEnabled: true)
-    public static let simulatorDefault = SecurityConfig(bindStrategy: .loopbackOnly, lanAccess: .off, targetGuardEnabled: true)
+    public static let deviceDefault = SecurityConfig(bindStrategy: .wildcardNoCellular, lanAccess: .on, targetGuardEnabled: true)
+    public static let simulatorDefault = SecurityConfig(bindStrategy: .loopbackOnly, lanAccess: .on, targetGuardEnabled: true)
 }
 
 public struct ConfigResponse: Codable, Sendable, Equatable {

@@ -113,9 +113,9 @@ final class AppModel {
     @ObservationIgnored let dumpsState = UserDefaults.standard.bool(forKey: "greed.dumpState")
     /// The last effective signing expiry seen per iPhone, for the day its app no longer starts.
     private(set) var signingMemory = SigningMemory.load()
-    @ObservationIgnored let logger = Logger(subsystem: "app.greed.mac", category: "state")
+    @ObservationIgnored let logger = Logger(subsystem: "id.shen.greed.mac", category: "state")
     /// Failures are logged at a level the unified log keeps. The state dump above is info and is not kept.
-    @ObservationIgnored let modeLogger = Logger(subsystem: "app.greed.mac", category: "mode")
+    @ObservationIgnored let modeLogger = Logger(subsystem: "id.shen.greed.mac", category: "mode")
     /// The last failed starts and refusals, so a retry does not erase the first one. The full text lives only here;
     /// the unified log gets it as private.
     private(set) var recentFailures = ProblemList()

@@ -131,11 +131,19 @@ struct PhoneControllerTests {
         guard await waitUntil("lab adoption", { c.lab.ipv4LiteralStrategy == .gaiSynthesis }) else { return }
         #expect(rig.defaults.data(forKey: PhoneSettingsStore.labKey) == nil)
 
-        // Security fields smuggled into the body are ignored.
+        // Security fields smuggled into the body are ignored, in either direction.
+        c.updateSecurity { $0.lanAccess = .off }
         let sneaky = #"{"egressPolicy":"systemDefault","ipv4LiteralStrategy":"direct","verifyCellularOnReady":false,"keepalive":{"foregroundHold":false,"stayAwakeWhileCharging":false,"silentAudio":false,"location":false,"audioVariant":"silence"},"lanAccess":"open"}"#
         let second = await request(port, "PUT", "/greed/v1/config", body: Data(sneaky.utf8))
         #expect(second.status == 200)
         #expect(c.security.lanAccess == .off, "a config PUT can never switch Hotspot access on")
+
+        c.updateSecurity { $0.lanAccess = .on }
+        let off = sneaky.replacingOccurrences(of: #""lanAccess":"open""#, with: #""lanAccess":"off""#)
+        #expect(off != sneaky)
+        let third = await request(port, "PUT", "/greed/v1/config", body: Data(off.utf8))
+        #expect(third.status == 200)
+        #expect(c.security.lanAccess == .on, "a config PUT can never switch Hotspot access off")
 
         c.setLabMode(false)
         let denied = await request(port, "PUT", "/greed/v1/config", body: Data(try GreedJSON.encode(lab)))
@@ -148,12 +156,12 @@ struct PhoneControllerTests {
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
         let c = rig.controller
         c.updateLab { $0.keepalive = .allOff; $0.ipv4LiteralStrategy = .pref64 }
-        c.updateSecurity { $0.lanAccess = .on }
-        #expect(c.security.lanAccess == .on)
+        c.updateSecurity { $0.lanAccess = .off }
+        #expect(c.security.lanAccess == .off)
         let store = PhoneSettingsStore(defaults: rig.defaults)
         let loaded = store.load(isSimulator: true)
         #expect(loaded.lab.ipv4LiteralStrategy == .pref64)
-        #expect(loaded.security.lanAccess == .on, "the switch stays where the user put it")
+        #expect(loaded.security.lanAccess == .off, "the switch stays where the user put it")
     }
 
     @Test func selftestOverTheAPIReturnsAReportAndFeedsTheExport() async throws {
@@ -223,9 +231,11 @@ struct PhoneControllerTests {
             guard await waitUntil("idle", { c.listener.state == .idle && !c.isRunning }) else { return }
         }
         let before = c.instanceID
+        c.updateSecurity { $0.lanAccess = .off }
         c.wipeData()
         #expect(c.instanceID != before)
         #expect(c.lab == .simulatorDefault)
+        #expect(c.security.lanAccess == .on, "a wipe brings the switch back to on")
     }
 
     @Test func aHotspotSampleThatFinishesAfterStopDoesNotComeBack() async throws {
@@ -251,15 +261,15 @@ struct PhoneControllerTests {
         let c = rig.controller
         c.start()
         guard await waitUntil("running", { c.isRunning }) else { return }
-        c.updateSecurity { $0.lanAccess = .on }
-        #expect(c.security.lanAccess == .on)
+        c.updateSecurity { $0.lanAccess = .off }
+        #expect(c.security.lanAccess == .off)
         c.stop()
-        #expect(c.security.lanAccess == .on)
+        #expect(c.security.lanAccess == .off)
         #expect(!c.hotspotActive)
         #expect(c.cellular == .unknown)
         guard await waitUntil("idle", { c.listener.state == .idle }) else { return }
 
-        // A second start comes up with the switch where it was.
+        // A second start comes up with the switch still off.
         c.start()
         // `listener` can still hold the first run's last event for a moment: stop() sets it to idle at once, and the
         // engine's own events from before the stop are delivered after that. A port read too early is then the old,
@@ -276,7 +286,7 @@ struct PhoneControllerTests {
             if answer == nil { try? await Task.sleep(for: .milliseconds(50)) }
         }
         let status = try #require(answer, "the second start never answered")
-        #expect(try GreedJSON.decode(StatusResponse.self, from: status.body).lanAccess == .on)
+        #expect(try GreedJSON.decode(StatusResponse.self, from: status.body).lanAccess == .off)
         c.stop()
     }
 
@@ -284,10 +294,14 @@ struct PhoneControllerTests {
         let rig = try await makeRig()
         defer { rig.origin.stop(); rig.defaults.removePersistentDomain(forName: rig.defaultsName) }
         let c = rig.controller
-        c.updateSecurity { $0.lanAccess = .on }
+        c.updateSecurity { $0.lanAccess = .off }
         c.start()
-        #expect(c.security.lanAccess == .on)
-        guard await waitUntil("running", { c.isRunning }) else { return }
+        #expect(c.security.lanAccess == .off)
+        guard await waitUntil("listener", { c.isRunning && c.listener.state == .ready && c.listener.port != nil }) else { return }
+        let port = try #require(c.listener.port)
+        let reply = await request(port, "GET", "/greed/v1/status")
+        #expect(reply.status == 200)
+        #expect(try GreedJSON.decode(StatusResponse.self, from: reply.body).lanAccess == .off)
         c.stop()
     }
 

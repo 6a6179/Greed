@@ -16,6 +16,28 @@ struct SettingsTests {
         #expect(PhoneSettings.smoke.lab.keepalive == .allOff)
     }
 
+    @Test func nothingStoredLoadsHotspotAccessOn() {
+        let (defaults, name) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = PhoneSettingsStore(defaults: defaults)
+        #expect(store.load(isSimulator: false).security.lanAccess == .on)
+        #expect(store.load(isSimulator: true).security.lanAccess == .on)
+    }
+
+    @Test func aStoredOffStaysOffAndWipeBringsOnBack() {
+        let (defaults, name) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = PhoneSettingsStore(defaults: defaults)
+        for isSimulator in [false, true] {
+            var security = PhoneSettings.defaults(isSimulator: isSimulator).security
+            security.lanAccess = .off
+            store.saveSecurity(security)
+            #expect(store.load(isSimulator: isSimulator).security.lanAccess == .off, "a saved switch is kept")
+            store.wipe()
+            #expect(store.load(isSimulator: isSimulator).security.lanAccess == .on, "wipe returns it to on")
+        }
+    }
+
     @Test func roundTrips() {
         let (defaults, name) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: name) }

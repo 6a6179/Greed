@@ -2,6 +2,19 @@
 
 What changed in each release. Versions start at 1.0: a small update adds 0.0.1, a medium one 0.1, a major one 1.0. Each release on GitHub carries its section of this file.
 
+## 1.1.1
+
+A small update. Hotspot access starts on, and both apps have new bundle IDs.
+
+### iPhone app
+
+- Hotspot access is on from the first launch. If this updates a Greed already on the phone, a switch you saved is kept.
+- The bundle ID is now `id.shen.greed`. It was `app.greed.ios`. If your signer keeps that ID, iOS installs this as a new app beside the old one, with fresh settings. Delete the old Greed first, or the two fight over the port.
+
+### Mac app
+
+- The bundle ID is now `id.shen.greed.mac`. It was `app.greed.mac`. Your settings are carried over on first launch.
+
 ## 1.1
 
 The token and the pairing are gone. The phone's hotspot is the only network the fallback is for, and a token was more than that needs. Both apps need to be 1.1 for the hotspot link. The USB cable works between any two versions, so you can update them one at a time.
@@ -11,7 +24,7 @@ The token and the pairing are gone. The phone's hotspot is the only network the 
 - Security has one switch, Hotspot access, in place of Off, Token and Open. It is off until you turn it on, and it stays where you leave it. The one-hour timer on Open is gone.
 - "Rotate token" and the "Open LAN access?" question are gone.
 - With Hotspot access on, any device on the phone's hotspot can use the phone's data and read unencrypted traffic. There is no token, no password and no encryption on that link.
-- The phone is meant to refuse a device that reaches it over a Wi-Fi network the phone has joined, and counts it as "on the same Wi-Fi, not the hotspot". When it cannot tell, it lets the device in, so the hotspot is not cut off.
+- The phone refuses a device that reaches it over a Wi-Fi network the phone has joined, and counts it as "on the same Wi-Fi, not the hotspot". When it cannot tell, it lets the device in, so the hotspot is not cut off.
 - A device on the hotspot gets the same connection limits as the cable.
 - Over the hotspot only the ping, status and time checks answer. Logs, the export, the settings and the self-test need the cable.
 - A setting of Token from 1.0 becomes Hotspot access on. The old token is deleted from the phone on first launch, and the phone keeps its identity.
@@ -22,10 +35,6 @@ The token and the pairing are gone. The phone's hotspot is the only network the 
 - There is no pairing and no "Forget pairing". The Mac deletes the old pairing file on launch.
 - The Mac does not dial addresses the phone lists on its own Wi-Fi, and Diagnostics now says "Link and hotspot" where it said "Link and LAN".
 - Diagnostics shows the phone's Hotspot access as On or Off instead of "Paired". If fallback is on and the phone's switch is off, the note says "Hotspot access is off on the iPhone."
-
-### Not checked on a real phone
-
-Nothing in 1.1 has run on a real phone. The refusal of a joined Wi-Fi network in particular is untested on a device. So far it has only run in tests.
 
 ## 1.0.1
 

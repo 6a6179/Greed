@@ -41,7 +41,7 @@ You need an iPhone on iOS 18 or newer, an Apple Silicon Mac on macOS 15 or newer
 
 1. **Get the files.** From the newest release on the [Releases page](https://github.com/6a6179/Greed/releases), download `Greed-<version>-unsigned.ipa` for the phone and `Greed-<version>-macOS-arm64.zip` for the Mac. `SHA256SUMS.txt` is there too. Or [build from source](#build-from-source).
 2. **Turn on Developer Mode** on the phone (Settings, Privacy & Security, Developer Mode). iOS 16 and newer ask for it for most re-signed apps.
-3. **Re-sign the IPA and install it on the phone.** The IPA ships unsigned on purpose. Use your own Apple ID, a developer account or a signing service. To check what the signer did to it, see "Signing, expiry and the inspect script" under [Reference](#reference).
+3. **Re-sign the IPA and install it on the phone.** The IPA ships unsigned on purpose. Use your own Apple ID, a developer account or a signing service. To check what the signer did to it, see "Signing, expiry and the inspect script" under [Reference](#reference). The phone app's bundle ID is `id.shen.greed` (it was `app.greed.ios` before 1.1.1). If your signer keeps the ID, a 1.1.1 install is a separate app beside an older one, with fresh settings. Delete the old one first: both want port 41080.
 4. **Unzip the Mac app and open it.** Move `Greed.app` to `/Applications`. macOS blocks the first launch of a downloaded copy. Run this, or allow it in System Settings, Privacy & Security:
    ```sh
    xattr -dr com.apple.quarantine /Applications/Greed.app
@@ -157,7 +157,7 @@ If a signer strips a background mode, the phone shows a warning such as "Backgro
 <details>
 <summary>How the Mac picks USB or the hotspot</summary>
 
-USB wins whenever a device is selected. The hotspot is used only when USB is absent or silent (a locked phone, for example) and Hotspot fallback is on in the `···` menu (the default). There is no pairing. On the phone, tap the ellipsis button (top right), then Security, and turn on Hotspot access. It is off until you do, and it stays where you leave it.
+USB wins whenever a device is selected. The hotspot is used only when USB is absent or silent (a locked phone, for example) and Hotspot fallback is on in the `···` menu (the default). There is no pairing. Hotspot access is on by default. To turn it off, tap the ellipsis button (top right) on the phone, then Security, then Hotspot access. It stays where you leave it, and wiping the app's data turns it back on.
 
 The Mac tries its default routers and the addresses the phone listed for itself over the cable (`greedctl lan probe --manual` adds more). On the phone's own hotspot the phone is the default router. Nothing in 1.1 has been run on a real phone; the hotspot link was run on real hardware only as it was in 1.0.
 

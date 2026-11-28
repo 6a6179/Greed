@@ -289,7 +289,8 @@ struct ControlModelTests {
         #expect(SecurityConfig.deviceDefault.bindStrategy == .wildcardNoCellular)
         #expect(SecurityConfig.simulatorDefault.bindStrategy == .loopbackOnly)
         #expect(SecurityConfig.deviceDefault.targetGuardEnabled)
-        #expect(SecurityConfig.deviceDefault.lanAccess == .off)
+        #expect(SecurityConfig.deviceDefault.lanAccess == .on)
+        #expect(SecurityConfig.simulatorDefault.lanAccess == .on)
     }
 
     @Test func enumsUseTheContractSpellings() throws {

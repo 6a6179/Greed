@@ -42,7 +42,7 @@ extension ProxyTests {
             #expect(s.listener.bindStrategy == .loopbackOnly)
             #expect(s.egressPolicy == .systemDefault)
             #expect(s.labMode == false)
-            #expect(s.lanAccess == .off)
+            #expect(s.lanAccess == .on)
             #expect(s.sessions.active >= 1)
             let raw = String(decoding: body, as: UTF8.self)
             #expect(raw.contains("\"signingExpiry\":null"))

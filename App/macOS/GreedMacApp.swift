@@ -5,6 +5,7 @@ struct GreedMacApp: App {
     @State private var model: AppModel
 
     init() {
+        LegacyDefaults.adopt()
         let model = AppModel()
         model.bootstrap()
         _model = State(initialValue: model)
