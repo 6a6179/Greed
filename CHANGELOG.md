@@ -2,6 +2,15 @@
 
 What changed in each release. Versions start at 1.0: a small update adds 0.0.1, a medium one 0.1, a major one 1.0. Each release on GitHub carries its section of this file.
 
+## 1.0.1
+
+A small update to the Mac app. The iPhone app is unchanged apart from its version number.
+
+- The Mac app no longer shows "Starting" or "Looking for iPhone", and nothing in it is yellow. Turning Greed on reads "On" at once.
+- Until the iPhone has answered, the icon is hollow and grey, like Off. It fills in and turns green when the iPhone answers, or shows the problem if it does not.
+- Switching to System or Tunnel no longer replaces the status with "Starting". The spinner on the mode's button shows that the switch is under way.
+- An iPhone that takes the connection and then says nothing is now reported as "iPhone not answering". Before, it could be reported as "Greed not running" instead.
+
 ## 1.0
 
 The first release.

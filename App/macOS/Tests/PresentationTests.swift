@@ -40,7 +40,7 @@ import Testing
         #expect(Self.make(.direct, try TestSnapshot.make(link: LinkKind.none)).headline == "On")
         // A problem, a start and a missing snapshot name no link either.
         #expect(!Self.make(.direct, try TestSnapshot.make(state: .noDevice, link: .lan)).headline.contains("LAN"))
-        #expect(Self.make(.direct, nil).headline == "Starting")
+        #expect(Self.make(.direct, nil).headline == "On")
         #expect(Self.make(.direct, try TestSnapshot.make(phone: .sample(isSimulator: true, signingExpiry: nil))).headline == "On · Simulator")
     }
 
@@ -109,10 +109,71 @@ import Testing
         #expect(p.modeLine == "Full tunnel on utun9, through 127.0.0.1:47080")
     }
 
-    @Test func switchingShowsProgress() throws {
-        let p = Self.make(.direct, try TestSnapshot.make(), switchingTo: .fullTunnel)
+    @Test func switchingDoesNotChangeTheHeader() throws {
+        for snapshot in [try TestSnapshot.make(), try TestSnapshot.make(link: .lan), try TestSnapshot.make(phone: .sample(isSimulator: true, signingExpiry: nil))] {
+            let idle = Self.make(.direct, snapshot)
+            let switching = Self.make(.direct, snapshot, switchingTo: .fullTunnel)
+            #expect(switching == idle)
+            #expect(switching.glyph == .ready)
+        }
+        #expect(Self.make(.direct, try TestSnapshot.make(link: .lan), switchingTo: .systemProxy).headline == "On · LAN")
+    }
+
+    @Test func switchingWithAProblemShowsTheProblem() throws {
+        let p = Self.make(.direct, try TestSnapshot.make(state: .noDevice), switchingTo: .fullTunnel)
+        #expect(p.glyph == .problem)
+        #expect(p.headline == "No iPhone")
+        #expect(p.fix == "Plug in and unlock.")
+        #expect(p.consequence == nil)
+    }
+
+    @Test func beforeTheFirstSnapshotTheHeaderSaysOn() {
+        let p = Self.make(.direct, nil)
         #expect(p.glyph == .connecting)
-        #expect(p.headline == "Starting")
+        #expect(p.headline == "On")
+        #expect(p.fix == nil)
+        #expect(p.warnings.isEmpty && p.consequence == nil)
+        #expect(Self.make(.direct, nil, switchingTo: .systemProxy) == p)
+    }
+
+    @Test func theFirstProbeSaysOnWhetherOrNotUSBIsUp() throws {
+        for reachable in [true, false] {
+            let p = Self.make(.direct, try TestSnapshot.make(state: .checking, usbmuxReachable: reachable))
+            #expect(p.glyph == .connecting)
+            #expect(p.headline == "On")
+            #expect(p.fix == nil)
+            let health = Presentation.health(try TestSnapshot.make(state: .checking, usbmuxReachable: reachable))
+            #expect(health.glyph == .connecting && health.headline == "On" && health.fix == nil)
+        }
+    }
+
+    @Test func noHeaderEverSaysStartingOrLooking() throws {
+        let modes: [Mode?] = [nil] + Mode.allCases.map { Optional($0) }
+        var snapshots: [LinkSnapshot?] = [nil]
+        for state in PhoneState.allCases {
+            for reachable in [true, false] { snapshots.append(try TestSnapshot.make(state: state, usbmuxReachable: reachable)) }
+        }
+        for mode in Mode.allCases {
+            for switching in modes {
+                for snapshot in snapshots {
+                    let p = Self.make(mode, snapshot, switchingTo: switching)
+                    #expect(!p.headline.isEmpty)
+                    #expect(!p.headline.contains("Starting") && !p.headline.contains("Looking"), "\(mode) \(String(describing: switching)): \(p.headline)")
+                }
+            }
+        }
+    }
+
+    @Test func connectingLooksHollowLikeOff() {
+        #expect(Glyph.connecting.symbolName == Glyph.off.symbolName)
+        #expect(Glyph.connecting.symbolName != Glyph.ready.symbolName)
+        #expect(Glyph.connecting.rawValue == "connecting")
+    }
+
+    @Test func connectingStillMeansTheActivationWaits() throws {
+        #expect(ModeRules.readiness(of: try TestSnapshot.make(state: .checking)) == .unknown)
+        #expect(ModeRules.readiness(of: try TestSnapshot.make(state: .checking, usbmuxReachable: false)) == .unknown)
+        #expect(ModeRules.readiness(of: nil) == .unknown)
     }
 
     @Test func everyPhoneStateHasAnExplanation() throws {

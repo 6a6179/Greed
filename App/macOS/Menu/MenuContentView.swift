@@ -249,8 +249,7 @@ struct MenuContentView: View {
 
     private func tint(_ glyph: Glyph) -> Color {
         switch glyph {
-        case .off: .secondary
-        case .connecting: .yellow
+        case .off, .connecting: .secondary
         case .ready: .green
         case .problem: .orange
         }

@@ -3,14 +3,15 @@ import GreedHelperProtocol
 import GreedLink
 import GreedProtocol
 
-/// The four looks the menu bar icon can have.
+/// What the menu bar icon shows: four states in three looks. Connecting lasts until the phone has answered and is
+/// hollow like Off, because filled would read as working.
 enum Glyph: String, Equatable {
     case off, connecting, ready, problem
 
     var symbolName: String {
         switch self {
         case .off: "arrow.up.arrow.down.circle"
-        case .connecting: "arrow.triangle.2.circlepath.circle"
+        case .connecting: "arrow.up.arrow.down.circle"
         case .ready: "arrow.up.arrow.down.circle.fill"
         case .problem: "exclamationmark.triangle.fill"
         }
@@ -63,7 +64,8 @@ struct Presentation: Equatable {
             return Presentation(glyph: .off, headline: "Off", fix: nil, warnings: [])
         }
         guard let snapshot = input.snapshot else {
-            return Presentation(glyph: .connecting, headline: "Starting", fix: nil, warnings: [])
+            // Nothing has been learned yet, so the icon stays hollow, but the word is the one the user expects.
+            return Presentation(glyph: .connecting, headline: "On", fix: nil, warnings: [])
         }
 
         // Warnings are what the popover may show; notes are for Diagnostics only.
@@ -99,23 +101,17 @@ struct Presentation: Equatable {
         let base = health(snapshot, rememberedExpiry: input.rememberedExpiry, now: now)
         let modeLine = Self.modeLine(input, snapshot: snapshot)
         var headline = base.headline
-        var glyph = base.glyph
         var consequence: String?
-        if input.switchingTo != nil {
-            headline = "Starting"
-            glyph = .connecting
-        } else {
-            switch base.glyph {
-            case .ready:
-                // The mode is visible in the mode bar. A link is named only when it really is the LAN.
-                headline = snapshot.link == .lan ? "On · LAN" : snapshot.isSimulator ? "On · Simulator" : "On"
-            case .problem where input.mode.failPolicyMode != nil:
-                consequence = input.killSwitch ? "Traffic paused until iPhone returns." : "Switching off in \(Int(KillSwitchPolicy.graceSeconds)) s."
-            default: break
-            }
+        // The header says what the link says, also while a mode is being switched on; the button's spinner shows the switch.
+        if base.glyph == .ready {
+            // The mode is visible in the mode bar. A link is named only when it really is the LAN.
+            headline = snapshot.link == .lan ? "On · LAN" : snapshot.isSimulator ? "On · Simulator" : "On"
+        } else if base.glyph == .problem, input.mode.failPolicyMode != nil, input.switchingTo == nil {
+            // Switching a mode on is not the phone going away, so no consequence is claimed meanwhile.
+            consequence = input.killSwitch ? "Traffic paused until iPhone returns." : "Switching off in \(Int(KillSwitchPolicy.graceSeconds)) s."
         }
         return Presentation(
-            glyph: glyph, headline: headline, fix: base.fix, warnings: warnings, notes: notes, modeLine: modeLine, consequence: consequence
+            glyph: base.glyph, headline: headline, fix: base.fix, warnings: warnings, notes: notes, modeLine: modeLine, consequence: consequence
         )
     }
 
@@ -133,7 +129,7 @@ struct Presentation: Equatable {
 
     static func health(_ s: LinkSnapshot, rememberedExpiry: Date? = nil, now: Date = Date()) -> (glyph: Glyph, headline: String, fix: String?) {
         if s.state == .checking && !s.usbmuxReachable {
-            return (.connecting, "Looking for iPhone", nil)
+            return (.connecting, "On", nil)
         }
         if !s.usbmuxReachable {
             return (.problem, "USB service unreachable", "Replug the cable.")
@@ -146,7 +142,7 @@ struct Presentation: Equatable {
         }
         switch s.state {
         case .checking:
-            return (.connecting, "Looking for iPhone", nil)
+            return (.connecting, "On", nil)
         case .noDevice:
             return (.problem, "No iPhone", "Plug in and unlock.")
         case .lockedOrUntrusted:
