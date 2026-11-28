@@ -84,9 +84,9 @@ extension LinkTests {
         }
 
         @Test func aProbeOfAnAddressWithNothingListeningIsUnreachable() async throws {
-            let phone = try await LanPhone.start()
-            await phone.stop()
-            let result = await LanProber(connectTimeout: 1).probe(phone.candidate())
+            // Not a phone that was just stopped: its listener can still take one connection while it is torn down.
+            let port = try refusingPort(v6: true)
+            let result = await LanProber(connectTimeout: 1).probe(LinkCandidate(host: "::1", interface: nil, origin: .manual, port: port))
             guard case .unreachable = result.outcome else {
                 Issue.record("expected unreachable, got \(result.outcome.summary)")
                 return

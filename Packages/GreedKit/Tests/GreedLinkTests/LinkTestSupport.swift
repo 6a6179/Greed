@@ -134,6 +134,43 @@ func temporaryPath(_ name: String) -> String {
 
 /// A loopback TCP server that answers the first request with fixed bytes, for phones that cannot be built from the real engine
 /// (a different API version).
+/// A loopback port that refuses connections: a plain socket listens on it and is closed before this returns. `close` is
+/// synchronous, unlike cancelling an `NWListener`, which can still take a connection while it is torn down. A socket that
+/// is bound and never listens is no use here: macOS drops the connect instead of refusing it.
+func refusingPort(v6: Bool = false) throws -> UInt16 {
+    let fd = socket(v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw TestFailure("socket failed") }
+    defer { close(fd) }
+    var storage = sockaddr_storage()
+    let size: socklen_t
+    if v6 {
+        size = socklen_t(MemoryLayout<sockaddr_in6>.size)
+        withUnsafeMutablePointer(to: &storage) {
+            $0.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                $0.pointee.sin6_len = UInt8(size)
+                $0.pointee.sin6_family = sa_family_t(AF_INET6)
+                $0.pointee.sin6_addr = in6addr_loopback
+            }
+        }
+    } else {
+        size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        withUnsafeMutablePointer(to: &storage) {
+            $0.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                $0.pointee.sin_len = UInt8(size)
+                $0.pointee.sin_family = sa_family_t(AF_INET)
+                $0.pointee.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+            }
+        }
+    }
+    var length = size
+    let ok = withUnsafeMutablePointer(to: &storage) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, size) == 0 && listen(fd, 1) == 0 && getsockname(fd, $0, &length) == 0 }
+    }
+    guard ok else { throw TestFailure("bind or listen failed") }
+    // The port sits at the same offset in both address families.
+    return withUnsafePointer(to: &storage) { $0.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin_port) } }
+}
+
 final class StubServer: Sendable {
     let port: UInt16
     private let listener: NWListener

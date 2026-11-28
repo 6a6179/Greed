@@ -211,10 +211,8 @@ extension LinkTests {
             guard case .failed = outcome else { Issue.record("expected failure, got \(outcome)"); return }
         }
 
-        @Test func nothingListeningOnTCPIsRefused() async {
-            // Bind and release a port to get one nobody listens on.
-            let port = (try? await StubServer(response: [])).map { s -> UInt16 in s.stop(); return s.port } ?? 1
-            try? await Task.sleep(for: .milliseconds(100))
+        @Test func nothingListeningOnTCPIsRefused() async throws {
+            let port = try refusingPort()
             let outcome = await PhoneProbe(dialer: .tcp(host: "127.0.0.1", port: port)).probe()
             #expect(outcome == .refused)
         }
